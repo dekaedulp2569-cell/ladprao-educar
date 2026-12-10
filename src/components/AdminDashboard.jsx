@@ -5,8 +5,10 @@ import { buildStatusMessage, notifyLine } from '../lib/line'
 import {
   APPROVAL_TYPE,
   CAR_TYPE,
+  THAI_MONTHS_LONG,
+  bangkokParts,
+  dateKey,
   CAR_TYPE_OPTIONS,
-  DOC_TYPE,
   STATUS,
   classNames,
   carTypeDisplay,
@@ -16,11 +18,12 @@ import {
   fiscalYearRange,
   formatDate,
   formatDateTimeRange,
+  formatTime,
   overlaps,
   toISO,
 } from '../lib/helpers'
 import { PROVINCES } from '../lib/provinces'
-import { Alert, Card, EmptyState, Modal, SectionTitle, Spinner, StatusBadge, StatusLegend } from './ui'
+import { Alert, Card, EmptyState, Modal, SectionTitle, Spinner, StatusBadge } from './ui'
 import { NotificationPopup } from './NotificationPopup'
 import { OfficialCarFormModal } from './OfficialCarFormModal'
 import { RelatedPeoplePicker } from './RelatedPeoplePicker'
@@ -28,14 +31,6 @@ import { MembersPanel } from './MembersPanel'
 import { LineGroupsPanel } from './LineGroupsPanel'
 import { openForm3PrintWindow } from '../lib/printForm3'
 
-const STATUS_TABS = [
-  { value: 'all', label: 'ทั้งหมด' },
-  { value: 'pending', label: 'รอตรวจสอบ' },
-  { value: 'tentative', label: 'รอ ผอ.เขต' },
-  { value: 'approved', label: 'อนุมัติแล้ว' },
-  { value: 'rejected', label: 'ไม่อนุมัติ' },
-  { value: 'cancelled', label: 'ยกเลิกแล้ว' },
-]
 
 // 🔔 การแจ้งเตือนก่อนออกรถ — เลือกได้ต่องาน (ผูกกับคำขอด้วยฟิลด์ reminder_levels)
 // ค่าเริ่มต้น = แจ้งครบทุกฉบับ (เหมือนระบบเดิม) งานประจำอาจเลือกแจ้งน้อยลง
@@ -58,6 +53,18 @@ const REMINDER_PRESETS = [
 // เทียบกับงานที่จัดสรรไปแล้วทุกสถานะ (🟢 approved / 🟠 tentative / 🟡 pending) — ตัดงานไม่อนุมัติและยกเลิก
 // จุดสลับกันพอดี (เช่น 08:00-10:00 กับ 10:00-12:00) ไม่นับว่าทับซ้อน
 const CONFLICT_STATUSES = ['approved', 'tentative', 'pending']
+
+// ป้ายย่อส าหรับตารางแบบกระชับ: รถและคนขับที่จัดสรรไว้เป็นข้อความบรรทัดเดียว
+const carLabelOf = (request, cars) => {
+  const car = cars.find((item) => item.id === request.assigned_car_id)
+  if (car) return [carTypeDisplay(car.car_type), car.license_plate].filter(Boolean).join(' ')
+  return request.external_car_info || ''
+}
+
+const driverLabelOf = (request, drivers) => {
+  const driver = drivers.find((item) => item.id === request.assigned_driver_id)
+  return driver?.full_name || request.external_driver_name || ''
+}
 
 const sameExternalText = (text, other) =>
   typeof text === 'string' &&
@@ -96,7 +103,7 @@ function findAllocationConflicts(request, allocation, allRequests) {
   return result.sort((a, b) => new Date(a.item.start_datetime) - new Date(b.item.start_datetime))
 }
 
-export function AdminDashboard() {
+export function AdminDashboard({ onNewRequest }) {
   const { session } = useAuth()
   const isAdmin = session?.role === 'admin'
   const isHeadOfDept = session?.role === 'head_of_dept'
@@ -115,6 +122,10 @@ export function AdminDashboard() {
   const [lineNotifyBusyId, setLineNotifyBusyId] = useState(null)
   const [busy, setBusy] = useState(false)
   const [summaryBusy, setSummaryBusy] = useState(false)
+  const [sortBy, setSortBy] = useState('travel')
+  const [deptFilter, setDeptFilter] = useState('all')
+  const [rangeFilter, setRangeFilter] = useState('all')
+  const [page, setPage] = useState(1)
 
   const load = async () => {
     setLoading(true)
@@ -143,27 +154,85 @@ export function AdminDashboard() {
     load()
   }, [])
 
-  const counts = useMemo(() => {
-    return requests.reduce(
-      (acc, item) => {
-        acc[item.status] = (acc[item.status] || 0) + 1
-        return acc
-      },
-      { pending: 0, tentative: 0, approved: 0, rejected: 0, cancelled: 0 },
-    )
-  }, [requests])
+  const departments = useMemo(
+    () => Array.from(new Set(requests.map((item) => item.requester_department).filter(Boolean))).sort(),
+    [requests],
+  )
 
   const filtered = useMemo(() => {
     const keyword = search.trim().toLowerCase()
-    return requests.filter((item) => {
-      const statusMatch = statusFilter === 'all' || item.status === statusFilter
-      if (!statusMatch) return false
+    const now = new Date()
+    const today = dateKey(now)
+    const weekStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - now.getDay())
+    const weekEnd = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() + 7)
+
+    const rows = requests.filter((item) => {
+      if (statusFilter !== 'all' && item.status !== statusFilter) return false
+      if (deptFilter !== 'all' && item.requester_department !== deptFilter) return false
+      if (rangeFilter !== 'all') {
+        const start = new Date(item.start_datetime)
+        if (rangeFilter === 'today' && dateKey(item.start_datetime) !== today) return false
+        if (rangeFilter === 'week' && (start < weekStart || start >= weekEnd)) return false
+        if (
+          rangeFilter === 'month' &&
+          (start.getFullYear() !== now.getFullYear() || start.getMonth() !== now.getMonth())
+        ) {
+          return false
+        }
+      }
       if (!keyword) return true
-      return [item.requester_name, item.doc_number, item.destination, item.requester_department]
+      const car = cars.find((carItem) => carItem.id === item.assigned_car_id)
+      return [
+        item.request_code,
+        item.doc_number,
+        item.requester_name,
+        item.destination,
+        item.requester_department,
+        item.external_car_info,
+        car?.license_plate,
+      ]
         .filter(Boolean)
         .some((value) => String(value).toLowerCase().includes(keyword))
     })
-  }, [requests, statusFilter, search])
+
+    return rows.sort((a, b) => {
+      if (sortBy === 'submitted') {
+        return new Date(b.request_date || b.created_at) - new Date(a.request_date || a.created_at)
+      }
+      return new Date(b.start_datetime) - new Date(a.start_datetime)
+    })
+  }, [requests, statusFilter, search, cars, deptFilter, rangeFilter, sortBy])
+
+  const PAGE_SIZE = 10
+  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
+  const currentPage = Math.min(page, pageCount)
+  const pagedRows = filtered.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE)
+
+  const groupedRows = []
+  let lastDay = ''
+  pagedRows.forEach((item) => {
+    const key = dateKey(item.start_datetime)
+    if (key !== lastDay) {
+      const parts = bangkokParts(item.start_datetime)
+      groupedRows.push({
+        type: 'group',
+        key: `group-${key}`,
+        label: parts
+          ? `${Number(parts.day)} ${THAI_MONTHS_LONG[parts.month - 1]} ${parts.year}`
+          : 'ไม่ระบุวันที่',
+      })
+      lastDay = key
+    }
+    groupedRows.push({ type: 'row', key: item.id, item })
+  })
+
+  const clearFilters = () => {
+    setSearch('')
+    setStatusFilter('all')
+    setDeptFilter('all')
+    setRangeFilter('all')
+    setPage(1)
+  }
 
   const updateRequest = async (id, patch) => {
     setBusy(true)
@@ -415,7 +484,7 @@ const saveAllocation = async (request, allocation) => {
       if (summaryError) {
         setError(`ส่งสรุปตารางรถไม่สำเร็จ: ${summaryError.message}`)
       } else {
-        window.alert(`ส่งสรุปตารางรถของวันพรุ่งนี้แล้ว (${data?.jobs ?? 0} รายการ)`)
+        window.alert(`ส่งสรุปตารางรถของวันพรุ่งนี้เข้ากลุ่ม LINE แล้ว (${data?.jobs ?? 0} รายการ)`)
       }
     } catch (summaryError) {
       setError(
@@ -431,12 +500,10 @@ const saveAllocation = async (request, allocation) => {
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <p className="text-xs font-medium text-brand-700">สำหรับเจ้าหน้าที่ผู้จัดการรถ</p>
-          <h1 className="mt-1 text-2xl font-bold text-slate-800 sm:text-3xl">แดชบอร์ดจัดการคำขอใช้รถ</h1>
-          <p className="mt-1 text-sm text-slate-500">
-            ผู้ใช้งาน: {session?.name} · {session?.position}
-          </p>
+        <div className="lp-pagehead mb-0">
+          <p className="eyebrow">สำหรับเจ้าหน้าที่ผู้จัดการรถ</p>
+          <h1>จัดการคำขอใช้รถ</h1>
+          <p>ผู้ใช้งาน: {session?.name} · {session?.position}</p>
         </div>
         <div className="flex flex-wrap gap-2">
           {isAdmin ? (
@@ -444,7 +511,7 @@ const saveAllocation = async (request, allocation) => {
               type="button"
               onClick={sendDailySummary}
               disabled={summaryBusy}
-              className="rounded-xl border border-brand-300 bg-brand-50 px-4 py-2.5 text-sm font-medium text-brand-800 transition hover:bg-brand-100 disabled:opacity-60"
+              className="lp-btn lp-btn-soft"
             >
               {summaryBusy ? 'กำลังส่งสรุป...' : 'ส่งสรุปงานวันพรุ่งนี้'}
             </button>
@@ -452,7 +519,7 @@ const saveAllocation = async (request, allocation) => {
           <button
             type="button"
             onClick={load}
-            className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-600 transition hover:bg-slate-50"
+            className="lp-btn lp-btn-soft"
           >
             ↻ รีเฟรชข้อมูล
           </button>
@@ -462,188 +529,314 @@ const saveAllocation = async (request, allocation) => {
       <NotificationPopup open={Boolean(error)} message={error || ''} type="danger" onClose={() => setError('')} />
       <NotificationPopup open={Boolean(notice)} message={notice || ''} type="success" onClose={() => setNotice('')} />
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-        <StatCard label="รอตรวจสอบ" value={counts.pending} tone="sky" />
-        <StatCard label="รอ ผอ.เขต อนุมัติ" value={counts.tentative} tone="amber" />
-        <StatCard label="อนุมัติแล้ว" value={counts.approved} tone="emerald" />
-        <StatCard label="ไม่อนุมัติ" value={counts.rejected} tone="rose" />
-        <StatCard label="ยกเลิกแล้ว" value={counts.cancelled} tone="slate" />
-      </div>
+      <div className="lp-workspace">
+        <aside className="lp-side">
+          {[
+            { group: 'คำขอ', items: [{ value: 'requests', label: '📋 จัดการคำขอใช้รถ' }] },
+            ...(isAdmin
+              ? [
+                  {
+                    group: 'ข้อมูลหลัก',
+                    items: [
+                      { value: 'resources', label: '🚐 รถราชการ' },
+                      { value: 'drivers', label: '👤 พนักงานขับรถ' },
+                    ],
+                  },
+                  {
+                    group: 'LINE',
+                    items: [
+                      { value: 'members', label: '👥 สมาชิก LINE' },
+                      { value: 'lineGroups', label: '💬 กลุ่ม LINE' },
+                    ],
+                  },
+                  { group: 'รายงาน', items: [{ value: 'reports', label: '📊 รายงานและข้อมูล' }] },
+                ]
+              : []),
+          ].map((section) => (
+            <div key={section.group}>
+              <p className="lp-side-grp">{section.group}</p>
+              {section.items.map((item) => (
+                <button
+                  key={item.value}
+                  type="button"
+                  onClick={() => setTab(item.value)}
+                  className={classNames('lp-side-item', tab === item.value && 'on')}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          ))}
+        </aside>
 
-      <div className="flex flex-wrap gap-2 rounded-2xl border border-slate-200 bg-white p-1.5">
-        {[
-          { value: 'requests', label: 'คำขอใช้รถ' },
-          ...(isAdmin
-            ? [
-                { value: 'resources', label: 'รถและคนขับ' },
-                { value: 'members', label: 'จัดการสมาชิก' },
-                { value: 'lineGroups', label: 'กลุ่ม LINE' },
-                { value: 'reports', label: 'รายงานและจัดการข้อมูล' },
-              ]
-            : []),
-        ].map((item) => (
-          <button
-            key={item.value}
-            type="button"
-            onClick={() => setTab(item.value)}
-            className={classNames(
-              'rounded-xl px-4 py-2 text-sm font-medium transition',
-              tab === item.value
-                ? 'bg-brand-700 text-white shadow-sm'
-                : 'text-slate-600 hover:bg-brand-50',
-            )}
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
-
+        <div className="lp-content space-y-5">
       {loading ? (
         <Spinner />
       ) : tab === 'requests' ? (
         <>
-          <Card className="p-4">
-            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-              <div className="no-scrollbar flex gap-1.5 overflow-x-auto">
-                {STATUS_TABS.map((item) => {
-                  const count = item.value === 'all' ? requests.length : counts[item.value] || 0
-                  return (
-                    <button
-                      key={item.value}
-                      type="button"
-                      onClick={() => setStatusFilter(item.value)}
-                      className={classNames(
-                        'whitespace-nowrap rounded-lg px-3 py-2 text-xs font-medium transition',
-                        statusFilter === item.value
-                          ? 'bg-brand-700 text-white'
-                          : 'bg-slate-100 text-slate-600 hover:bg-brand-50',
-                      )}
-                    >
-                      {item.label} ({count})
-                    </button>
-                  )
-                })}
-              </div>
-              <input
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                placeholder="ค้นหาชื่อผู้ขอ เลขที่เอกสาร หรือปลายทาง"
-                className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-100 lg:max-w-sm"
-              />
-            </div>
-          </Card>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3">
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
             <div>
-              <p className="text-xs font-semibold text-slate-600">สีสถานะในระบบ</p>
-              <p className="text-[11px] text-slate-400">ใช้สีเดียวกันกับข้อความแจ้งเตือนใน LINE</p>
+              <h3 style={{ fontSize: 16, color: 'var(--navy)' }}>คำขอใช้รถทั้งหมด</h3>
+              <p className="small muted" style={{ margin: 0 }}>
+                เรียงตาม{sortBy === 'travel' ? 'วันเดินทาง (ใหม่ → เก่า)' : 'วันที่ยื่น (ใหม่ → เก่า)'} · พบ {filtered.length} รายการ · ปีงบประมาณ {currentFiscalYear()}
+              </p>
             </div>
-            <StatusLegend />
+            <div className="inline">
+              <select
+                value={sortBy}
+                onChange={(event) => setSortBy(event.target.value)}
+                className="lp-select"
+                style={{ width: 170, padding: '6px 9px', fontSize: 12.5 }}
+              >
+                <option value="travel">เรียงตามวันเดินทาง (ใหม่ → เก่า)</option>
+                <option value="submitted">เรียงตามวันที่ยื่น (ใหม่ → เก่า)</option>
+              </select>
+              {onNewRequest ? (
+                <button type="button" onClick={onNewRequest} className="lp-btn lp-btn-primary lp-btn-sm">
+                  + เพิ่มคำขอ
+                </button>
+              ) : null}
+            </div>
           </div>
 
-          {filtered.length === 0 ? (
-            <EmptyState title="ไม่พบรายการคำขอ" description="ลองเปลี่ยนตัวกรองสถานะหรือคำค้นหา" />
-          ) : (
-            <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white">
-              <table className="min-w-[1100px] w-full divide-y divide-slate-200 text-left text-sm">
-                <thead className="bg-slate-50 text-xs font-semibold text-slate-600">
-                  <tr>
-                    <th className="px-4 py-3">เลขที่ / วันที่ยื่น</th>
-                    <th className="px-4 py-3">ผู้ขอ / สังกัด</th>
-                    <th className="px-4 py-3">ปลายทาง / วันเวลา</th>
-                    <th className="px-4 py-3">รถ / คนขับ</th>
-                    <th className="px-4 py-3">สถานะ</th>
-                    <th className="px-4 py-3">จัดการ</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filtered.map((request) => {
-                    const car = cars.find((item) => item.id === request.assigned_car_id)
-                    const driver = drivers.find((item) => item.id === request.assigned_driver_id)
-                    return (
-                      <tr key={request.id} className="align-top hover:bg-slate-50/70">
-                        <td className="px-4 py-3">
-                          <p className="font-semibold text-slate-800">{request.doc_number || '-'}</p>
-                          <p className="mt-1 text-xs text-slate-500">
-                            ยื่น {formatDate(request.request_date || request.created_at)}
-                          </p>
-                        </td>
-                        <td className="max-w-56 px-4 py-3">
-                          <p className="font-medium text-slate-800">{request.requester_name || '-'}</p>
-                          <p className="mt-1 text-xs text-slate-500">{request.requester_department || '-'}</p>
-                        </td>
-                        <td className="max-w-64 px-4 py-3">
-                          <p className="font-medium text-slate-800">
-                            {request.destination || '-'} · {request.destination_province || '-'}
-                          </p>
-                          <p className="mt-1 text-xs text-slate-500">
-                            {formatDateTimeRange(request.start_datetime, request.end_datetime)}
-                          </p>
-                        </td>
-                        <td className="px-4 py-3 text-xs text-slate-600">
-                          <p>{car ? `${car.license_plate} (${carTypeDisplay(car.car_type)})` : request.external_car_info || 'ยังไม่จัดสรรรถ'}</p>
-                          <p className="mt-1">{driver?.full_name || request.external_driver_name || 'ยังไม่จัดสรรคนขับ'}</p>
-                        </td>
-                        <td className="px-4 py-3"><StatusBadge status={request.status} /></td>
-                        <td className="px-4 py-3">
-                          <div className="flex min-w-56 flex-wrap gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => setSelected(request)}
-                              className="rounded-lg bg-brand-700 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-brand-800"
-                            >
-                              ดู / จัดการ
-                            </button>
-                            {isAdmin && request.status !== 'cancelled' ? (
-                              <button
-                                type="button"
-                                onClick={() => setEditingRequest(request)}
-                                className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                              >
-                                แก้ไข
-                              </button>
-                            ) : null}
-                            <button
-                              type="button"
-                              onClick={() => openForm3PrintWindow(request, car, driver)}
-                              className="rounded-lg border border-brand-200 px-2.5 py-1.5 text-xs font-semibold text-brand-800 hover:bg-brand-50"
-                            >
-                              พิมพ์แบบ ๓
-                            </button>
-                            {isAdmin ? (
-                              <button
-                                type="button"
-                                onClick={() => void notifyRequestParties(request)}
-                                disabled={lineNotifyBusyId === request.id}
-                                className="rounded-lg border border-emerald-200 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 disabled:opacity-60"
-                              >
-                                {lineNotifyBusyId === request.id ? 'กำลังส่ง...' : 'แจ้ง LINE'}
-                              </button>
-                            ) : null}
-                            {isAdmin && request.status === 'approved' ? (
-                              <button
-                                type="button"
-                                onClick={() => void cancelApprovedRequest(request)}
-                                disabled={busy}
-                                className="rounded-lg border border-rose-200 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-60"
-                              >
-                                ยกเลิก
-                              </button>
-                            ) : null}
-                          </div>
-                        </td>
+          <div className="lp-card mt16">
+            <div className="lp-card-pad" style={{ display: 'flex', gap: 8, flexWrap: 'wrap', borderBottom: '1px solid var(--line)' }}>
+              <input
+                value={search}
+                onChange={(event) => {
+                  setSearch(event.target.value)
+                  setPage(1)
+                }}
+                placeholder="ค้นหารหัสคำขอ ผู้ยื่น ปลายทาง ทะเบียนรถ"
+                className="lp-input"
+                style={{ flex: '1 1 260px' }}
+              />
+              <select
+                value={statusFilter}
+                onChange={(event) => {
+                  setStatusFilter(event.target.value)
+                  setPage(1)
+                }}
+                className="lp-select"
+                style={{ width: 140 }}
+              >
+                <option value="all">ทุกสถานะ</option>
+                <option value="pending">รอตรวจสอบ</option>
+                <option value="tentative">รอ ผอ.เขต</option>
+                <option value="approved">อนุมัติแล้ว</option>
+                <option value="rejected">ไม่อนุมัติ</option>
+                <option value="cancelled">ยกเลิกแล้ว</option>
+              </select>
+              <select
+                value={deptFilter}
+                onChange={(event) => {
+                  setDeptFilter(event.target.value)
+                  setPage(1)
+                }}
+                className="lp-select"
+                style={{ width: 180 }}
+              >
+                <option value="all">ทุกหน่วยงาน</option>
+                {departments.map((name) => (
+                  <option key={name} value={name}>{name}</option>
+                ))}
+              </select>
+              <select
+                value={rangeFilter}
+                onChange={(event) => {
+                  setRangeFilter(event.target.value)
+                  setPage(1)
+                }}
+                className="lp-select"
+                style={{ width: 150 }}
+              >
+                <option value="all">ทุกช่วงวันที่</option>
+                <option value="today">วันนี้</option>
+                <option value="week">สัปดาห์นี้</option>
+                <option value="month">เดือนนี้</option>
+              </select>
+              <button type="button" onClick={clearFilters} className="lp-btn lp-btn-soft lp-btn-sm">
+                ล้างตัวกรอง
+              </button>
+            </div>
+
+            {filtered.length === 0 ? (
+              <div className="lp-card-pad">
+                <EmptyState title="ไม่พบรายการคำขอ" description="ลองเปลี่ยนตัวกรองสถานะหรือคำค้นหา" />
+              </div>
+            ) : (
+              <>
+                <div className="only-wide" style={{ overflowX: 'auto' }}>
+                  <table className="data" style={{ minWidth: 720 }}>
+                    <thead>
+                      <tr>
+                        <th>รหัสคำขอ</th>
+                        <th>วันเวลาเดินทาง</th>
+                        <th>ผู้ยื่น / หน่วยงาน</th>
+                        <th>ปลายทาง</th>
+                        <th>รถ / คนขับ</th>
+                        <th>สถานะ</th>
+                        <th />
                       </tr>
+                    </thead>
+                    <tbody>
+                      {groupedRows.map((row) => {
+                        if (row.type === 'group') {
+                          return (
+                            <tr key={row.key} className="daygroup">
+                              <td colSpan={7}>{row.label}</td>
+                            </tr>
+                          )
+                        }
+                        const request = row.item
+                        const allocated = Boolean(
+                          request.assigned_car_id || request.assigned_driver_id || request.external_car_info,
+                        )
+                        return (
+                          <tr
+                            key={request.id}
+                            onClick={() => setSelected(request)}
+                            style={{ cursor: 'pointer' }}
+                          >
+                            <td className="mono nowrap">
+                              {request.request_code || request.doc_number || '-'}
+                              <br />
+                              <span className="small muted">
+                                {formatDate(request.request_date || request.created_at)}
+                              </span>
+                            </td>
+                            <td className="nowrap">
+                              <b>{formatDate(request.start_datetime)}</b>
+                              <br />
+                              <span className="small muted">
+                                {formatTime(request.start_datetime)}–{formatTime(request.end_datetime)} น.
+                              </span>
+                            </td>
+                            <td>
+                              {request.requester_name || '-'}
+                              <br />
+                              <span className="small muted">{request.requester_department || '-'}</span>
+                            </td>
+                            <td>
+                              {request.destination || '-'}
+                              <br />
+                              <span className="small muted">{request.destination_province || '-'}</span>
+                            </td>
+                            <td>
+                              {carLabelOf(request, cars) || 'ยังไม่จัดสรร'}
+                              <br />
+                              <span className="small muted">{driverLabelOf(request, drivers) || '—'}</span>
+                            </td>
+                            <td className="nowrap">
+                              <StatusBadge status={request.status} />
+                              <br />
+                              <span className={`lp-badge ${allocated ? 'b-teal' : 'b-mute'}`}>
+                                {allocated ? 'จัดสรรแล้ว' : 'ยังไม่จัดสรร'}
+                              </span>
+                            </td>
+                            <td className="nowrap">
+                              <span className="small muted">ดู ›</span>
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="only-narrow stack" style={{ padding: 12 }}>
+                  {groupedRows.map((row) => {
+                    if (row.type === 'group') {
+                      return (
+                        <p key={row.key} className="cardt" style={{ margin: '6px 0 0' }}>
+                          {row.label}
+                        </p>
+                      )
+                    }
+                    const request = row.item
+                    const allocated = Boolean(
+                      request.assigned_car_id || request.assigned_driver_id || request.external_car_info,
+                    )
+                    return (
+                      <button
+                        key={row.key}
+                        type="button"
+                        onClick={() => setSelected(request)}
+                        className="lp-rowcard"
+                        style={{ width: '100%', textAlign: 'left', fontFamily: 'inherit', cursor: 'pointer' }}
+                      >
+                        <span style={{ flex: 1, minWidth: 0 }}>
+                          <span className="mono" style={{ display: 'block' }}>
+                            {request.request_code || request.doc_number || '-'}
+                          </span>
+                          <b style={{ display: 'block', fontSize: 13.5, color: 'var(--navy)' }}>
+                            {request.destination || '-'}
+                          </b>
+                          <span className="small muted" style={{ display: 'block' }}>
+                            {formatDate(request.start_datetime, true)}
+                          </span>
+                          <span className="small" style={{ display: 'block' }}>
+                            {formatTime(request.start_datetime)}–{formatTime(request.end_datetime)} น. ·{' '}
+                            {request.requester_name || '-'} ({request.requester_department || '-'})
+                          </span>
+                          <span className="small muted" style={{ display: 'block' }}>
+                            🚗 {carLabelOf(request, cars) || 'ยังไม่จัดสรร'} · 👤{' '}
+                            {driverLabelOf(request, drivers) || '—'}
+                          </span>
+                        </span>
+                        <span className="side">
+                          <StatusBadge status={request.status} />
+                          <span className={`lp-badge ${allocated ? 'b-teal' : 'b-mute'}`}>
+                            {allocated ? 'จัดสรรแล้ว' : 'ยังไม่จัดสรร'}
+                          </span>
+                        </span>
+                      </button>
                     )
                   })}
-                </tbody>
-              </table>
-            </div>
-          )}
+                </div>
+                <div className="scrollhint" style={{ textAlign: 'left' }}>
+                  คลิกที่แถว (หรือการ์ดบนจอเล็ก) เพื่อดูรายละเอียด จัดสรรรถ และอนุมัติ
+                </div>
+                <div
+                  className="lp-card-pad"
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    color: 'var(--muted)',
+                    fontSize: 12,
+                    alignItems: 'center',
+                  }}
+                >
+                  <span>
+                    แสดง {(currentPage - 1) * PAGE_SIZE + 1}–{Math.min(currentPage * PAGE_SIZE, filtered.length)} จาก{' '}
+                    {filtered.length} รายการ
+                  </span>
+                  <span className="inline">
+                    {Array.from({ length: pageCount }).map((_, index) => (
+                      <button
+                        key={index}
+                        type="button"
+                        onClick={() => setPage(index + 1)}
+                        className={
+                          index + 1 === currentPage
+                            ? 'lp-btn lp-btn-primary lp-btn-sm'
+                            : 'lp-btn lp-btn-soft lp-btn-sm'
+                        }
+                      >
+                        {index + 1}
+                      </button>
+                    ))}
+                  </span>
+                </div>
+              </>
+            )}
+          </div>
         </>
-      ) : tab === 'resources' ? (
+      ) : tab === 'resources' || tab === 'drivers' ? (
         <ResourcesPanel
           cars={cars}
           drivers={drivers}
+          requests={requests}
           onReload={load}
           onError={setError}
         />
@@ -660,6 +853,8 @@ const saveAllocation = async (request, allocation) => {
           onError={setError}
         />
       )}
+        </div>
+      </div>
 
       <RequestDetail
         request={selected}
@@ -705,23 +900,6 @@ const saveAllocation = async (request, allocation) => {
         car={printRequest?.car}
         driver={printRequest?.driver}
       />
-    </div>
-  )
-}
-
-function StatCard({ label, value, tone }) {
-  const tones = {
-    brand: 'bg-brand-50 text-brand-800 ring-brand-100',
-    sky: 'bg-sky-50 text-sky-700 ring-sky-100',
-    amber: 'bg-amber-50 text-amber-700 ring-amber-100',
-    emerald: 'bg-emerald-50 text-emerald-700 ring-emerald-100',
-    rose: 'bg-rose-50 text-rose-700 ring-rose-100',
-    slate: 'bg-slate-100 text-slate-700 ring-slate-200',
-  }
-  return (
-    <div className={classNames('rounded-2xl p-4 ring-1', tones[tone])}>
-      <p className="text-xs font-medium opacity-80">{label}</p>
-      <p className="mt-1 text-2xl font-bold sm:text-3xl">{value}</p>
     </div>
   )
 }
@@ -786,20 +964,15 @@ function RequestEditModal({ request, busy, onClose, onSave }) {
         {validationError ? <Alert tone="danger">{validationError}</Alert> : null}
 
         <div className="grid gap-3 sm:grid-cols-2">
-          <label className="space-y-1 text-xs font-medium text-slate-600">
-            ประเภทเอกสาร
-            <select
-              value={values.doc_type}
-              onChange={(event) => update('doc_type', event.target.value)}
+          <label className="space-y-1 text-xs font-medium text-slate-600 sm:col-span-2">
+            หนังสือราชการอ้างอิง
+            <input
+              required
+              value={values.doc_number}
+              onChange={(event) => update('doc_number', event.target.value)}
+              placeholder="เช่น หนังสือเลขที่ กท 6611.x/xxx ลว. 10 ธ.ค. 2569 (โรงเรียนวัดลาดพร้าว)"
               className={selectClass}
-            >
-              <option value="school_letter">{DOC_TYPE.school_letter}</option>
-              <option value="dept_form">{DOC_TYPE.dept_form}</option>
-            </select>
-          </label>
-          <label className="space-y-1 text-xs font-medium text-slate-600">
-            เลขที่เอกสาร
-            <input required value={values.doc_number} onChange={(event) => update('doc_number', event.target.value)} className={selectClass} />
+            />
           </label>
           <label className="space-y-1 text-xs font-medium text-slate-600">
             วันที่ยื่นคำขอ
@@ -870,10 +1043,10 @@ function RequestEditModal({ request, busy, onClose, onSave }) {
         </div>
 
         <div className="flex flex-col-reverse gap-2 border-t border-slate-100 pt-4 sm:flex-row sm:justify-end">
-          <button type="button" onClick={onClose} className="rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50">
+          <button type="button" onClick={onClose} className="lp-btn lp-btn-soft hover:bg-slate-50">
             ปิด
           </button>
-          <button type="submit" disabled={busy} className="rounded-xl bg-brand-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-brand-800 disabled:opacity-60">
+          <button type="submit" disabled={busy} className="lp-btn lp-btn-primary hover:bg-brand-800 disabled:opacity-60">
             {busy ? 'กำลังบันทึก...' : 'บันทึกการแก้ไข'}
           </button>
         </div>
@@ -962,7 +1135,7 @@ function RequestDetail({
   ).map((option) => option.label)
   const reminderSummaryText = allocation.reminderLevels.length
     ? `งานนี้จะส่งแจ้งเตือน ${allocation.reminderLevels.length} ฉบับ: ${selectedReminderLabels.join(' · ')}`
-    : 'งานนี้ไม่ส่งแจ้งซ้ำก่อนออกรถ (คนขับยังได้ใบสั่งงานตอนอนุมัติ + สรุปประจำวันตามปกติ)'
+    : 'งานนี้ไม่ส่งแจ้งซ้ำก่อนออกรถ (คนขับยังได้ใบสั่งงานตอนอนุมัติ · ตารางประจำวันแจ้งในกลุ่ม LINE เท่านั้น)'
 
   // 🚦 ตรวจสดการใช้งานซ้ำซ้อน: รถ/คนขับที่เลือก เทียบกับงานทุกสถานะที่จัดสรรไว้แล้ว (ช่วงเวลาทับกัน)
   // เรียกตรง (ไม่ใช้ useMemo) — hook ห้ามอยู่หลัง early return ของ component
@@ -1064,7 +1237,7 @@ const handleApprove = async () => {
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
           <div>
             <p className="text-xs text-slate-400 font-mono">{request.doc_number}</p>
-            <h3 className="text-lg font-bold text-slate-800">{request.destination}</h3>
+            <h3 className="text-lg font-bold text-[#123a6b]">{request.destination}</h3>
             <p className="text-sm text-slate-500">{request.destination_province}</p>
           </div>
           <div className="flex items-center gap-2">
@@ -1098,13 +1271,13 @@ const handleApprove = async () => {
             className="sm:col-span-2"
           />
           <Info label="จำนวนผู้โดยสาร" value={`${request.passenger_count} คน`} />
-          <Info label="ประเภทเอกสาร" value={DOC_TYPE[request.doc_type] || '-'} />
+          <Info label="หนังสือราชการอ้างอิง" value={request.doc_number || '-'} className="sm:col-span-2" />
           <Info label="วัตถุประสงค์" value={request.purpose || '-'} className="sm:col-span-2" />
         </div>
 
         <div className="rounded-xl border border-brand-100 bg-brand-50/60 p-4">
           <p className="text-xs font-semibold uppercase tracking-wide text-brand-700">เส้นทางอนุมัติ</p>
-          <p className="mt-1 text-sm font-semibold text-slate-800">
+          <p className="mt-1 text-sm font-semibold text-[#123a6b]">
             {approval.document} → {approval.label}
           </p>
           <p className="text-xs text-slate-600">{approval.line}</p>
@@ -1116,7 +1289,7 @@ const handleApprove = async () => {
         </div>
 
         {canManageAllocation ? <div>
-          <h4 className="mb-2 text-sm font-semibold text-slate-800">การจัดสรรทรัพยากร</h4>
+          <h4 className="mb-2 text-sm font-semibold text-[#123a6b]">การจัดสรรทรัพยากร</h4>
           <div className="space-y-3 rounded-xl border border-slate-200 p-4">
             <div>
               <p className="mb-1.5 text-xs font-medium text-slate-600">รถที่ใช้</p>
@@ -1431,7 +1604,7 @@ const handleApprove = async () => {
               type="button"
               onClick={handleApprove}
               disabled={busy}
-              className="flex-1 rounded-xl bg-brand-700 px-4 py-3 text-sm font-semibold text-white transition hover:bg-brand-800 disabled:opacity-60"
+              className="lp-btn lp-btn-primary flex-1 transition hover:bg-brand-800 disabled:opacity-60"
             >
               {request.status === 'tentative' ? 'ผอ.เขต อนุมัติ (อัปเดตระบบ)' : 'อนุมัติคำขอ / ล็อกคิว'}
             </button>
@@ -1484,23 +1657,17 @@ function Info({ label, value, className }) {
   return (
     <div className={classNames('rounded-xl bg-slate-50 px-3 py-2.5', className)}>
       <p className="text-xs text-slate-500">{label}</p>
-      <p className="mt-0.5 font-medium text-slate-800">{value}</p>
+      <p className="mt-0.5 font-medium text-[#123a6b]">{value}</p>
     </div>
   )
 }
 
-function ResourcesPanel({ cars, drivers, onReload, onError }) {
+function ResourcesPanel({ cars, drivers, requests, onReload, onError }) {
   const [carForm, setCarForm] = useState({
     license_plate: '',
     province: 'กรุงเทพมหานคร',
     car_type: '',
     owner_dept: 'education',
-  })
-  const [driverForm, setDriverForm] = useState({
-    full_name: '',
-    nickname: '',
-    dept: 'education',
-    line_user_id: '',
   })
   const [editingCar, setEditingCar] = useState(null)
   const [editCarForm, setEditCarForm] = useState({
@@ -1508,14 +1675,6 @@ function ResourcesPanel({ cars, drivers, onReload, onError }) {
     province: 'กรุงเทพมหานคร',
     car_type: 'van',
     owner_dept: 'education',
-  })
-  const [editingDriver, setEditingDriver] = useState(null)
-  const [editDriverForm, setEditDriverForm] = useState({
-    full_name: '',
-    nickname: '',
-    dept: 'education',
-    line_user_id: '',
-    is_active: true,
   })
   const [busy, setBusy] = useState(false)
 
@@ -1583,130 +1742,69 @@ function ResourcesPanel({ cars, drivers, onReload, onError }) {
     onReload()
   }
 
-  const addDriver = async (event) => {
-    event.preventDefault()
-    if (!driverForm.full_name.trim()) return
-    setBusy(true)
-    const { error } = await supabase.from('drivers').insert({
-      ...driverForm,
-      full_name: driverForm.full_name.trim(),
-      nickname: driverForm.nickname.trim() || null,
-      line_user_id: driverForm.line_user_id.trim() || null,
-    })
-    setBusy(false)
-    if (error) {
-      onError(`เพิ่มพนักงานขับรถไม่สำเร็จ: ${error.message}`)
-      return
-    }
-    setDriverForm({ full_name: '', nickname: '', dept: 'education', line_user_id: '' })
-    onReload()
-  }
-
-  const startEditDriver = (driver) => {
-    setEditingDriver(driver)
-    setEditDriverForm({
-      full_name: driver.full_name,
-      nickname: driver.nickname || '',
-      dept: driver.dept || 'education',
-      line_user_id: driver.line_user_id || '',
-      is_active: Boolean(driver.is_active),
-    })
-  }
-
-  const saveEditDriver = async (event) => {
-    event.preventDefault()
-    if (!editingDriver || !editDriverForm.full_name.trim()) return
-    setBusy(true)
-    const { error } = await supabase
-      .from('drivers')
-      .update({
-        full_name: editDriverForm.full_name.trim(),
-        nickname: editDriverForm.nickname.trim() || null,
-        dept: editDriverForm.dept,
-        line_user_id: editDriverForm.line_user_id.trim() || null,
-        is_active: editDriverForm.is_active,
-      })
-      .eq('id', editingDriver.id)
-    setBusy(false)
-    if (error) {
-      onError(`แก้ไขข้อมูลคนขับไม่สำเร็จ: ${error.message}`)
-      return
-    }
-    setEditingDriver(null)
-    onReload()
-  }
-
-  const deleteDriver = async (driver) => {
-    const ok = window.confirm(
-      `ต้องการลบพนักงานขับรถ "${driver.full_name}" หรือไม่?\nรายการคำขอที่เคยผูกกับพนักงานขับรถคนนี้จะไม่ถูกลบ แต่จะเปลี่ยนเป็นยังไม่ระบุคนขับ`,
-    )
-    if (!ok) return
-    setBusy(true)
-    const { error } = await supabase.from('drivers').delete().eq('id', driver.id)
-    setBusy(false)
-    if (error) {
-      onError(`ลบพนักงานขับรถไม่สำเร็จ: ${error.message}`)
-      return
-    }
-    onReload()
-  }
-
-  const toggleDriver = async (driver) => {
-    setBusy(true)
-    const { error } = await supabase
-      .from('drivers')
-      .update({ is_active: !driver.is_active })
-      .eq('id', driver.id)
-    setBusy(false)
-    if (error) {
-      onError(`อัปเดตสถานะคนขับไม่สำเร็จ: ${error.message}`)
-      return
-    }
-    onReload()
-  }
-
   return (
-    <div className="grid gap-5 lg:grid-cols-2">
-      <Card className="p-5">
-        <SectionTitle title="รถราชการในระบบ" subtitle={`ทั้งหมด ${cars.length} คัน (เพิ่ม / ลบ / แก้ไข ได้)`} />
-        <div className="space-y-2">
-          {cars.length === 0 ? (
-            <p className="rounded-xl bg-slate-50 px-4 py-6 text-center text-sm text-slate-500">ยังไม่มีข้อมูลรถ</p>
-          ) : (
-            cars.map((car) => (
-              <div
-                key={car.id}
-                className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-4 py-3 transition hover:border-slate-300"
-              >
-                <div>
-                  <p className="text-sm font-semibold text-slate-800">{car.license_plate}</p>
-                  <p className="text-xs text-slate-500">
-                    {carTypeDisplay(car.car_type) || 'รถ'} · {car.province} ·{' '}
-                    {car.owner_dept === 'education' ? 'รถฝ่ายเรา' : 'รถยืมฝ่ายอื่น'}
-                  </p>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => startEditCar(car)}
-                    className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
-                  >
-                    ✏️ แก้ไข
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => deleteCar(car)}
-                    className="rounded-lg border border-rose-200 px-2.5 py-1 text-xs font-medium text-rose-600 transition hover:bg-rose-50"
-                  >
-                    🗑️ ลบ
-                  </button>
-                </div>
-              </div>
-            ))
-          )}
+    <div className="space-y-5">
+      <Card>
+        <div className="lp-cardhead">
+          <h3>รถราชการ ({cars.length} คัน)</h3>
+          <div className="right">
+            <span className="lp-badge b-mute">ระบบยังไม่มีฟิลด์ชื่อรถ / ที่นั่ง / สถานะรถ</span>
+          </div>
+        </div>
+        <div style={{ overflowX: 'auto' }}>
+          <table className="data">
+            <thead>
+              <tr>
+                <th>ทะเบียน</th>
+                <th>ประเภท</th>
+                <th>จังหวัด</th>
+                <th>เจ้าของรถ</th>
+                <th>ที่นั่ง</th>
+                <th>สถานะ</th>
+                <th>งานที่ผูกอยู่</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {cars.length === 0 ? (
+                <tr><td colSpan={8} className="muted">ยังไม่มีข้อมูลรถ</td></tr>
+              ) : (
+                cars.map((car) => {
+                  const jobCount = requests.filter((item) => item.assigned_car_id === car.id).length
+                  return (
+                    <tr key={car.id}>
+                      <td className="nowrap"><b>{car.license_plate}</b></td>
+                      <td>{carTypeDisplay(car.car_type) || 'รถ'}</td>
+                      <td>{car.province || '-'}</td>
+                      <td>{car.owner_dept === 'education' ? 'รถฝ่ายเรา' : 'รถยืมฝ่ายอื่น'}</td>
+                      <td className="muted">—</td>
+                      <td className="muted">—</td>
+                      <td>{jobCount ? `${jobCount} งาน` : '—'}</td>
+                      <td className="nowrap">
+                        <button
+                          type="button"
+                          onClick={() => startEditCar(car)}
+                          className="lp-btn lp-btn-soft lp-btn-sm"
+                        >
+                          แก้ไข
+                        </button>{' '}
+                        <button
+                          type="button"
+                          onClick={() => deleteCar(car)}
+                          className="lp-btn lp-btn-danger lp-btn-sm"
+                        >
+                          ลบ
+                        </button>
+                      </td>
+                    </tr>
+                  )
+                })
+              )}
+            </tbody>
+          </table>
         </div>
 
-        <form onSubmit={addCar} className="mt-4 space-y-3 rounded-xl bg-brand-50/60 p-4">
+        <form onSubmit={addCar} className="lp-card-pad space-y-3" style={{ borderTop: '1px solid var(--line)' }}>
           <p className="text-sm font-semibold text-brand-800">➕ เพิ่มรถใหม่</p>
           <div className="grid grid-cols-2 gap-2">
             <input
@@ -1746,68 +1844,66 @@ function ResourcesPanel({ cars, drivers, onReload, onError }) {
           <button
             type="submit"
             disabled={busy}
-            className="w-full rounded-xl bg-brand-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-brand-800 disabled:opacity-60"
+            className="w-full lp-btn lp-btn-primary transition hover:bg-brand-800 disabled:opacity-60"
           >
             บันทึกรถใหม่
           </button>
         </form>
       </Card>
 
-      <Card className="p-5">
-        <SectionTitle title="พนักงานขับรถ" subtitle={`ทั้งหมด ${drivers.length} คน (จัดการได้ที่หน้าจัดการสมาชิก)`} />
-        <div className="space-y-2">
-          {drivers.length === 0 ? (
-            <p className="rounded-xl bg-slate-50 px-4 py-6 text-center text-sm text-slate-500">ยังไม่มีข้อมูลคนขับ</p>
-          ) : (
-            drivers.map((driver) => (
-              <div
-                key={driver.id}
-                className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-4 py-3 transition hover:border-slate-300"
-              >
-                <div>
-                  <p className="text-sm font-semibold text-slate-800">
-                    {driver.full_name}{driver.nickname ? ` (${driver.nickname})` : ''}
-                  </p>
-                  <p className="text-xs text-slate-500">
-                    {driver.driver_dept_type === 'education' ? 'ฝ่ายเรา' : 'ฝ่ายอื่น'} ·{' '}
-                    {driver.line_user_id ? 'ผูก LINE แล้ว' : 'ยังไม่ผูก LINE'}
-                  </p>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => toggleDriver(driver)}
-                    disabled={busy}
-                    className={`rounded-lg px-2 py-1 text-xs font-medium ${
-                      driver.status === 'active'
-                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                        : 'bg-slate-100 text-slate-500 border border-slate-200'
-                    }`}
-                  >
-                    {driver.status === 'active' ? 'พร้อม' : 'ปิด'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => startEditDriver(driver)}
-                    className="rounded-lg border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
-                  >
-                    ✏️
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => deleteDriver(driver)}
-                    className="rounded-lg border border-rose-200 px-2 py-1 text-xs font-medium text-rose-600 transition hover:bg-rose-50"
-                  >
-                    🗑️
-                  </button>
-                </div>
-              </div>
-            ))
-          )}
+      <Card>
+        <div className="lp-cardhead">
+          <h3>พนักงานขับรถ ({drivers.length} คน)</h3>
+          <div className="right">
+            <span className="lp-badge b-mute">รถที่ดูแล ยังไม่มีในฐานข้อมูล</span>
+          </div>
         </div>
-        <div className="mt-3 rounded-xl bg-brand-50 px-4 py-3 text-sm text-brand-800">
-          <p className="font-semibold">💡 การเพิ่มหรือแก้ไขข้อมูลคนขับ</p>
-          <p className="text-xs mt-1">กรุณาไปที่หน้า <b>จัดการสมาชิก</b> เพื่อเพิ่ม แก้ไข หรือลบพนักงานขับรถ (เลือกบทบาทเป็น "พนักงานขับรถ")</p>
+        <div style={{ overflowX: 'auto' }}>
+          <table className="data">
+            <thead>
+              <tr>
+                <th>ชื่อ-นามสกุล</th>
+                <th>ตำแหน่ง</th>
+                <th>เบอร์โทร</th>
+                <th>LINE</th>
+                <th>สถานะ</th>
+                <th>รถที่ดูแล</th>
+                <th>หมายเหตุ</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {drivers.length === 0 ? (
+                <tr><td colSpan={8} className="muted">ยังไม่มีข้อมูลคนขับ</td></tr>
+              ) : (
+                drivers.map((driver) => (
+                  <tr key={driver.id}>
+                    <td><b>{driver.full_name}</b>{driver.nickname ? ` (${driver.nickname})` : ''}</td>
+                    <td>{driver.position || 'พนักงานขับรถ'}</td>
+                    <td className="nowrap">{driver.phone || '—'}</td>
+                    <td>
+                      <span className={`lp-badge ${driver.line_user_id ? 'b-teal' : 'b-warn'}`}>
+                        {driver.line_user_id ? 'เชื่อมแล้ว' : 'ยังไม่เชื่อม'}
+                      </span>
+                    </td>
+                    <td>
+                      <span className={`lp-badge ${driver.status === 'active' ? 'b-ok' : 'b-mute'}`}>
+                        {driver.status === 'active' ? 'ปฏิบัติงาน' : 'ระงับชั่วคราว'}
+                      </span>
+                    </td>
+                    <td className="muted">—</td>
+                    <td className="muted">{driver.driver_dept_type === 'education' ? '—' : 'ฝ่ายอื่น'}</td>
+                    <td className="muted nowrap">แก้ที่หน้าสมาชิก LINE</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+        <div className="lp-card-pad" style={{ borderTop: '1px solid var(--line)' }}>
+          <p className="small muted" style={{ margin: 0 }}>
+            เพิ่มหรือแก้ไขข้อมูลคนขับได้ที่หน้า <b>สมาชิก LINE</b> (กำหนดบทบาทเป็น "พนักงานขับรถ")
+          </p>
         </div>
       </Card>
 
@@ -1866,14 +1962,14 @@ function ResourcesPanel({ cars, drivers, onReload, onError }) {
             <button
               type="button"
               onClick={() => setEditingCar(null)}
-              className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-50"
+              className="lp-btn lp-btn-soft lp-btn-sm transition hover:bg-slate-50"
             >
               ยกเลิก
             </button>
             <button
               type="submit"
               disabled={busy}
-              className="rounded-xl bg-brand-700 px-4 py-2 text-xs font-semibold text-white transition hover:bg-brand-800 disabled:opacity-60"
+              className="lp-btn lp-btn-primary lp-btn-sm transition hover:bg-brand-800 disabled:opacity-60"
             >
               บันทึกการแก้ไข
             </button>
@@ -1881,79 +1977,6 @@ function ResourcesPanel({ cars, drivers, onReload, onError }) {
         </form>
       </Modal>
 
-      {/* Modal แก้ไขข้อมูลพนักงานขับรถ */}
-      <Modal open={Boolean(editingDriver)} onClose={() => setEditingDriver(null)} title="แก้ไขข้อมูลพนักงานขับรถ">
-        <form onSubmit={saveEditDriver} className="space-y-4">
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">ชื่อ-สกุล *</label>
-              <input
-                required
-                value={editDriverForm.full_name}
-                onChange={(e) => setEditDriverForm({ ...editDriverForm, full_name: e.target.value })}
-                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:border-brand-500"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">ชื่อเล่น</label>
-              <input
-                value={editDriverForm.nickname}
-                onChange={(e) => setEditDriverForm({ ...editDriverForm, nickname: e.target.value })}
-                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:border-brand-500"
-              />
-            </div>
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">สังกัดคนขับ</label>
-              <select
-                value={editDriverForm.dept}
-                onChange={(e) => setEditDriverForm({ ...editDriverForm, dept: e.target.value })}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-brand-500"
-              >
-                <option value="education">คนขับฝ่ายเรา</option>
-                <option value="external">คนขับฝ่ายอื่น</option>
-              </select>
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">สถานะความพร้อม</label>
-              <select
-                value={editDriverForm.is_active ? 'active' : 'inactive'}
-                onChange={(e) => setEditDriverForm({ ...editDriverForm, is_active: e.target.value === 'active' })}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-brand-500"
-              >
-                <option value="active">พร้อมปฏิบัติงาน</option>
-                <option value="inactive">ปิดใช้งานชั่วคราว</option>
-              </select>
-            </div>
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">LINE User ID (สำหรับแจ้งเตือน)</label>
-            <input
-              value={editDriverForm.line_user_id}
-              onChange={(e) => setEditDriverForm({ ...editDriverForm, line_user_id: e.target.value })}
-              placeholder="U1234567890abcdef"
-              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:border-brand-500"
-            />
-          </div>
-          <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
-            <button
-              type="button"
-              onClick={() => setEditingDriver(null)}
-              className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-50"
-            >
-              ยกเลิก
-            </button>
-            <button
-              type="submit"
-              disabled={busy}
-              className="rounded-xl bg-brand-700 px-4 py-2 text-xs font-semibold text-white transition hover:bg-brand-800 disabled:opacity-60"
-            >
-              บันทึกการแก้ไข
-            </button>
-          </div>
-        </form>
-      </Modal>
     </div>
   )
 }
@@ -1969,21 +1992,51 @@ function ReportsPanel({ requests, cars, drivers, onReload, onError }) {
     return Array.from(set).sort((a, b) => b - a)
   }, [requests, current])
   const [fiscalYear, setFiscalYear] = useState(current)
+  const [deptFilter, setDeptFilter] = useState('all')
   const [busy, setBusy] = useState(false)
+  const [auditRows, setAuditRows] = useState([])
+  const [auditLoading, setAuditLoading] = useState(true)
+
+  const departments = useMemo(
+    () => Array.from(new Set(requests.map((item) => item.requester_department).filter(Boolean))).sort(),
+    [requests],
+  )
+
+  // ประวัติการแก้ไขจากตาราง audit_logs (อ่านได้เฉพาะผู้ดูแล)
+  useEffect(() => {
+    let active = true
+    supabase
+      .from('audit_logs')
+      .select('id, entity_type, entity_id, action, actor_name, created_at')
+      .eq('entity_type', 'car_request')
+      .order('created_at', { ascending: false })
+      .limit(8)
+      .then(({ data }) => {
+        if (active) {
+          setAuditRows(data || [])
+          setAuditLoading(false)
+        }
+      })
+    return () => {
+      active = false
+    }
+  }, [])
 
   const exportCsv = () => {
     const range = fiscalYearRange(fiscalYear)
     const rows = requests
       .filter((item) => {
         const date = new Date(item.start_datetime)
-        return date >= range.start && date <= range.end
+        if (date < range.start || date > range.end) return false
+        if (deptFilter !== 'all' && item.requester_department !== deptFilter) return false
+        return true
       })
       .map((item) => {
         const car = cars.find((carItem) => carItem.id === item.assigned_car_id)
         const driver = drivers.find((driverItem) => driverItem.id === item.assigned_driver_id)
         return [
+          item.request_code || '',
           item.doc_number,
-          DOC_TYPE[item.doc_type] || '',
           item.requester_name,
           item.requester_position,
           item.requester_department,
@@ -2008,7 +2061,7 @@ function ReportsPanel({ requests, cars, drivers, onReload, onError }) {
     }
 
     const header = [
-      'เลขที่เอกสาร','ประเภทเอกสาร','ชื่อผู้ขอ','ตำแหน่ง','สังกัด','โทรศัพท์','ปลายทาง','จังหวัด',
+      'รหัสคำขอ','หนังสือราชการอ้างอิง','ชื่อผู้ขอ','ตำแหน่ง','สังกัด','โทรศัพท์','ปลายทาง','จังหวัด',
       'วันเวลาเริ่มต้น','วันเวลาสิ้นสุด','จำนวนผู้โดยสาร','รถ','พนักงานขับรถ','สถานะ','ผู้อนุมัติ',
       'สถานะ ผอ.เขต','วัตถุประสงค์',
     ]
@@ -2039,58 +2092,131 @@ function ReportsPanel({ requests, cars, drivers, onReload, onError }) {
     onReload()
   }
 
-  return (
-    <div className="grid gap-5 lg:grid-cols-2">
-      <Card className="p-5">
-        <SectionTitle
-          title="ส่งออกข้อมูลตามปีงบประมาณ"
-          subtitle="ปีงบประมาณ 1 ตุลาคม ถึง 30 กันยายน ของปีถัดไป"
-        />
-        <div className="space-y-3">
-          <select
-            value={fiscalYear}
-            onChange={(event) => setFiscalYear(Number(event.target.value))}
-            className={selectClass}
-          >
-            {years.map((year) => (
-              <option key={year} value={year}>
-                ปีงบประมาณ พ.ศ. {year} (1 ต.ค. {year - 543} - 30 ก.ย. {year - 542})
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            onClick={exportCsv}
-            className="w-full rounded-xl bg-brand-700 px-4 py-3 text-sm font-semibold text-white transition hover:bg-brand-800"
-          >
-            ดาวน์โหลดไฟล์ CSV (เปิดได้ใน Excel)
-          </button>
-          <p className="text-xs leading-relaxed text-slate-500">
-            ไฟล์ถูกเข้ารหัส UTF-8 พร้อม BOM เพื่อให้ภาษาไทยแสดงผลถูกต้องใน Microsoft Excel
-          </p>
-        </div>
-      </Card>
+  const inFiscalYear = (offset) => {
+    const year = fiscalYear - offset
+    const range = fiscalYearRange(year)
+    const count = requests.filter((item) => {
+      const date = new Date(item.start_datetime)
+      return date >= range.start && date <= range.end
+    }).length
+    return { year, count }
+  }
 
-      <Card className="border-rose-100 p-5">
-        <SectionTitle
-          title="ล้างข้อมูลย้อนหลัง 2 ปี"
-          subtitle="จัดการพื้นที่ฐานข้อมูล Supabase ตามนโยบายเก็บรักษาข้อมูล"
-        />
-        <div className="space-y-3">
-          <Alert tone="warning">
-            ระบบจะลบเฉพาะรายการที่วันสิ้นสุดการเดินทางเก่ากว่า 2 ปี นับจากวันนี้
-            และไม่สามารถกู้คืนได้ แนะนำให้ส่งออก CSV เก็บไว้ก่อน
-          </Alert>
-          <button
-            type="button"
-            onClick={purge}
-            disabled={busy}
-            className="w-full rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-60"
-          >
-            {busy ? 'กำลังลบข้อมูล...' : 'ลบข้อมูลย้อนหลังเกิน 2 ปี'}
-          </button>
+  const thisYear = inFiscalYear(0)
+  const lastYear = inFiscalYear(1)
+  const oldYear = inFiscalYear(2)
+
+  return (
+    <div className="grid2" style={{ alignItems: 'flex-start' }}>
+      <div className="lp-card">
+        <div className="lp-cardhead"><h3>ส่งออกรายงาน</h3></div>
+        <div className="lp-card-pad">
+          <div className="formgrid">
+            <div className="lp-field">
+              <label>ปีงบประมาณ</label>
+              <select
+                value={fiscalYear}
+                onChange={(event) => setFiscalYear(Number(event.target.value))}
+                className="lp-select"
+              >
+                {years.map((year) => (
+                  <option key={year} value={year}>
+                    {year} (1 ต.ค. {year - 544} – 30 ก.ย. {year - 543})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="lp-field">
+              <label>รูปแบบไฟล์</label>
+              <select className="lp-select" defaultValue="csv">
+                <option value="csv">CSV (.csv) ไฟล์เดียว</option>
+                <option value="xlsx" disabled>Excel (.xlsx) 5 Worksheet — ยังไม่พร้อม</option>
+              </select>
+            </div>
+            <div className="lp-field">
+              <label>ช่วงข้อมูล</label>
+              <select className="lp-select" defaultValue="year">
+                <option value="year">ทั้งปีงบประมาณ</option>
+              </select>
+            </div>
+            <div className="lp-field">
+              <label>หน่วยงาน</label>
+              <select
+                value={deptFilter}
+                onChange={(event) => setDeptFilter(event.target.value)}
+                className="lp-select"
+              >
+                <option value="all">ทุกหน่วยงาน</option>
+                {departments.map((name) => (
+                  <option key={name} value={name}>{name}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div className="inline mt16">
+            <button type="button" onClick={exportCsv} className="lp-btn lp-btn-primary">
+              ส่งออก CSV
+            </button>
+            <button
+              type="button"
+              disabled
+              className="lp-btn lp-btn-soft"
+              title="ต้องเพิ่มตัวแปลง Excel 5 Worksheet ก่อนใช้งาน"
+            >
+              ส่งออก Excel (ยังไม่พร้อม)
+            </button>
+          </div>
+          <div className="divider" />
+          <p className="cardt">Worksheet ที่จะได้</p>
+          <table className="spec mt8">
+            <tbody>
+              <tr><td>1. รายการคำขอใช้รถ</td><td>ทุกคอลัมน์ตามข้อกำหนด</td></tr>
+              <tr><td>2. สรุปการใช้รถรายคัน</td><td>จำนวนเที่ยว ระยะเวลา และงานต่อคัน</td></tr>
+              <tr><td>3. สรุปการปฏิบัติงานรายคนขับ</td><td>จำนวนงานและชั่วโมงปฏิบัติงาน</td></tr>
+              <tr><td>4. สรุปตามหน่วยงาน</td><td>จำนวนคำขอและสัดส่วนการอนุมัติ</td></tr>
+              <tr><td>5. สรุปตามปีงบประมาณ</td><td>ยอดรวมและอัตราการใช้รถ</td></tr>
+            </tbody>
+          </table>
         </div>
-      </Card>
+      </div>
+
+      <div className="stack">
+        <div className="lp-card">
+          <div className="lp-cardhead"><h3>การเก็บข้อมูลย้อนหลัง</h3></div>
+          <div className="lp-card-pad">
+            <div className="kv"><span className="k">ปีงบประมาณปัจจุบัน</span><span className="v ok">{thisYear.year} · {thisYear.count} รายการ</span></div>
+            <div className="kv"><span className="k">ปีก่อนหน้า</span><span className="v">{lastYear.year} · {lastYear.count} รายการ</span></div>
+            <div className="kv"><span className="k">เก่ากว่า 2 ปี</span><span className="v">{oldYear.year} · {oldYear.count} รายการ</span></div>
+            <div className="divider" />
+            <p className="small">
+              <b>ลำดับก่อนลบ:</b> 1) ส่งออก 2) ตรวจไฟล์ 3) สำรองฐานข้อมูล 4) Admin ยืนยัน 5) บันทึก Audit Log
+            </p>
+            <button type="button" onClick={purge} disabled={busy} className="lp-btn lp-btn-danger mt8">
+              {busy ? 'กำลังลบข้อมูล...' : 'ลบข้อมูลย้อนหลังเกิน 2 ปี'}
+            </button>
+          </div>
+        </div>
+
+        <div className="lp-card">
+          <div className="lp-cardhead"><h3>ตรวจสอบย้อนหลัง (Audit Log)</h3></div>
+          <div className="lp-card-pad">
+            {auditLoading ? (
+              <p className="small muted" style={{ margin: 0 }}>กำลังโหลดประวัติ...</p>
+            ) : auditRows.length === 0 ? (
+              <p className="small muted" style={{ margin: 0 }}>ยังไม่มีบันทึกการแก้ไขในระบบ</p>
+            ) : (
+              auditRows.map((row) => (
+                <div key={row.id} className="kv">
+                  <span className="k">{formatDate(row.created_at, true)}</span>
+                  <span className="v">
+                    {row.actor_name || 'ระบบ'} · {row.action}
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </div>
     </div>
   )
 }

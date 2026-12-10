@@ -81,10 +81,10 @@ export function DriverSchedule() {
 
   return (
     <div className="space-y-5">
-      <div>
-        <p className="text-xs font-medium text-brand-700">ตารางงานพนักงานขับรถ</p>
-        <h1 className="mt-1 text-2xl font-bold text-slate-800 sm:text-3xl">งานของฉัน</h1>
-        <p className="mt-1 text-sm text-slate-500">
+      <div className="lp-pagehead">
+        <p className="eyebrow">ตารางงานพนักงานขับรถ</p>
+        <h1>งานของฉัน</h1>
+        <p>
           {session?.name}
           {driverId ? ' · ผูกบัญชีคนขับในระบบแล้ว' : ' · ยังไม่พบข้อมูลคนขับในระบบ (แสดงงานที่ระบุชื่อโดยตรง)'}
         </p>
@@ -115,8 +115,8 @@ export function DriverSchedule() {
       <Card className="p-4 text-xs leading-relaxed text-slate-500">
         <p className="font-medium text-slate-700">การแจ้งเตือน</p>
         <p className="mt-1">
-          พนักงานขับรถฝ่ายการศึกษาจะได้รับข้อความ LINE ส่วนตัวเมื่อได้รับมอบหมายงาน
-          และสรุปตารางงานประจำวันเวลา 15:30 น. ส่วนพนักงานขับรถฝ่ายอื่นจะได้รับข้อมูลผ่าน LINE กลุ่มกลางเท่านั้น
+          พนักงานขับรถจะได้รับข้อความ LINE ส่วนตัวเมื่อได้รับมอบหมายงาน และแจ้งเตือนก่อนออกรถที่ 60/30/10 นาที
+          ส่วนสรุปตารางรถประจำวัน (16:00 น.) และรายสัปดาห์ (วันอาทิตย์ 14:00 น.) ส่งเข้ากลุ่ม LINE ฝ่ายการศึกษาเท่านั้น
           (ต้องเปิดใช้งาน Supabase Edge Function และตั้งค่า LINE Channel Access Token ก่อน)
         </p>
       </Card>

@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { STATUS, classNames } from '../lib/helpers'
 
 export function StatusBadge({ status, className }) {
@@ -8,13 +9,7 @@ export function StatusBadge({ status, className }) {
       dot: 'bg-slate-400',
     }
   return (
-    <span
-      className={classNames(
-        'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium whitespace-nowrap',
-        item.className,
-        className,
-      )}
-    >
+    <span className={classNames('lp-badge', item.className, className)}>
       <span className={classNames('h-1.5 w-1.5 rounded-full', item.dot)} />
       {item.label}
     </span>
@@ -28,10 +23,7 @@ export function StatusLegend({ className }) {
       {Object.entries(STATUS).map(([value, item]) => (
         <span
           key={value}
-          className={classNames(
-            'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium',
-            item.className,
-          )}
+          className={classNames('lp-badge', item.className)}
         >
           <span className={classNames('h-1.5 w-1.5 rounded-full', item.dot)} />
           {item.label}
@@ -43,7 +35,7 @@ export function StatusLegend({ className }) {
 
 export function Card({ children, className }) {
   return (
-    <div className={classNames('rounded-2xl border border-slate-200 bg-white shadow-sm', className)}>
+    <div className={classNames('lp-card', className)}>
       {children}
     </div>
   )
@@ -53,7 +45,7 @@ export function SectionTitle({ title, subtitle, action }) {
   return (
     <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
       <div>
-        <h2 className="text-xl font-bold text-slate-800 sm:text-2xl">{title}</h2>
+        <h2 className="text-xl font-bold text-[#123a6b] sm:text-[22px]">{title}</h2>
         {subtitle ? <p className="mt-1 text-sm text-slate-500">{subtitle}</p> : null}
       </div>
       {action}
@@ -64,7 +56,7 @@ export function SectionTitle({ title, subtitle, action }) {
 export function Spinner({ label = 'กำลังโหลดข้อมูล...' }) {
   return (
     <div className="flex flex-col items-center justify-center gap-3 py-16 text-slate-500">
-      <span className="h-10 w-10 animate-spin rounded-full border-4 border-brand-100 border-t-brand-600" />
+      <span className="h-10 w-10 animate-spin rounded-full border-4 border-[#dbeafe] border-t-[#1e6fbf]" />
       <p className="text-sm">{label}</p>
     </div>
   )
@@ -82,6 +74,20 @@ export function EmptyState({ title, description, action }) {
 }
 
 export function Modal({ open, onClose, title, children, footer, size = 'md' }) {
+  useEffect(() => {
+    if (!open) return undefined
+    const handleKey = (event) => {
+      if (event.key === 'Escape') onClose?.()
+    }
+    document.addEventListener('keydown', handleKey)
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.removeEventListener('keydown', handleKey)
+      document.body.style.overflow = previousOverflow
+    }
+  }, [open, onClose])
+
   if (!open) return null
   const sizes = {
     sm: 'max-w-md',
@@ -89,15 +95,22 @@ export function Modal({ open, onClose, title, children, footer, size = 'md' }) {
     lg: 'max-w-3xl',
   }
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 p-0 backdrop-blur-sm sm:items-center sm:p-4">
+    <div
+      className="fixed inset-0 z-[100] flex items-end justify-center bg-slate-900/50 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+      onClick={onClose}
+      role="presentation"
+    >
       <div
         className={classNames(
           'flex max-h-[92vh] w-full flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:rounded-2xl',
           sizes[size],
         )}
+        onClick={(event) => event.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
       >
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-          <h3 className="text-lg font-semibold text-slate-800">{title}</h3>
+          <h3 className="text-base font-bold text-[#123a6b]">{title}</h3>
           <button
             type="button"
             onClick={onClose}
@@ -135,7 +148,7 @@ export function ContactHelp({ subtitle = 'สอบถามเพิ่มเ�
 
 export function Alert({ tone = 'info', children }) {
   const tones = {
-    info: 'border-brand-200 bg-brand-50 text-brand-800',
+    info: 'border-[#bae6fd] bg-[#f0f9ff] text-[#075985]',
     warning: 'border-amber-200 bg-amber-50 text-amber-800',
     danger: 'border-rose-200 bg-rose-50 text-rose-700',
     success: 'border-emerald-200 bg-emerald-50 text-emerald-700',

@@ -24,6 +24,11 @@ export function LoginModal({ open, onClose, onLoggedIn }) {
   return (
     <Modal open={open} onClose={onClose} title="เข้าสู่ระบบด้วย LINE">
       <div className="space-y-4">
+        <img
+          src={`${import.meta.env.BASE_URL}logo-192.png`}
+          alt="ระบบขอใช้รถราชการ ฝ่ายการศึกษา สำนักงานเขตลาดพร้าว"
+          className="mx-auto h-16 w-16 rounded-2xl object-contain shadow-sm"
+        />
         <p className="text-sm leading-relaxed text-slate-600">
           ใช้บัญชี LINE เพื่อยืนยันตัวตน ระบบจะตรวจสอบและแจ้งสถานะการอนุมัติบัญชีก่อนเข้าใช้งาน
         </p>
@@ -40,7 +45,7 @@ export function LoginModal({ open, onClose, onLoggedIn }) {
           type="button"
           onClick={handleLogin}
           disabled={loading}
-          className="w-full rounded-xl bg-[#06C755] px-5 py-3 text-sm font-semibold text-white transition hover:bg-[#05b34c] disabled:cursor-wait disabled:opacity-60"
+          className="lp-btn lp-btn-line w-full py-3"
         >
           {loading ? 'กำลังเชื่อมต่อ LINE…' : 'เข้าสู่ระบบด้วย LINE'}
         </button>

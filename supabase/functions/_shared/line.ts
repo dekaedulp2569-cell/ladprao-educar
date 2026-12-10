@@ -1,7 +1,129 @@
 // ฟังก์ชันกลางสำหรับเรียก LINE Messaging API จาก Supabase Edge Functions
 // ต้องตั้งค่า secret: LINE_CHANNEL_ACCESS_TOKEN และ LINE_GROUP_ID
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 
 const PUSH_ENDPOINT = 'https://api.line.me/v2/bot/message/push'
+const QUOTA_ENDPOINT = 'https://api.line.me/v2/bot/message/quota'
+
+/**
+ * ข้อความภาษาไทยเมื่อ LINE ตอบกลับด้วย HTTP 429
+ * = โควตาข้อความฟรีประจำเดือนของ LINE Official Account หมด (แพ็กเกจฟรี 300 ฉบับ/เดือน)
+ * โควตารีเซ็ตวันที่ 1 ของทุกเดือน
+ */
+export const QUOTA_EXHAUSTED_MESSAGE =
+  'โควตาข้อความ LINE ประจำเดือนหมดแล้ว (300 ข้อความ/เดือน) — ระบบจะรีเซ็ตโควตาใหม่วันที่ 1 ของเดือนถัดไป'
+
+/** แปลงสถานะ HTTP ของ LINE เป็นเหตุผลภาษาไทยให้ผู้ใช้เข้าใจ */
+export function lineErrorReason(status?: number, detail?: string) {
+  if (status === 429) return QUOTA_EXHAUSTED_MESSAGE
+  if (status === 401) return 'Channel Access Token ไม่ถูกต้องหรือถูกเพิกถอนแล้ว'
+  if (status === 403) return 'LINE ไม่อนุญาตให้ส่งข้อความ (ตรวจสอบสิทธิ์บอท/การเพิกถอนสิทธิ์)'
+  if (status === 400) return `LINE ปฏิเสธข้อความ: ${detail || 'รูปแบบข้อความหรือผู้รับไม่ถูกต้อง'}`
+  return detail || undefined
+}
+
+// ------------------------------------------------------------
+// บันทึกการส่งลงตาราง line_send_log (ใช้นับโควตาของเดือน)
+// บันทึกแบบ best-effort — ล้มเหลวไม่กระทบการส่งข้อความ
+// ------------------------------------------------------------
+let logClient: ReturnType<typeof createClient> | null = null
+
+function getLogClient() {
+  if (logClient) return logClient
+  const url = Deno.env.get('SUPABASE_URL')
+  const key = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')
+  if (!url || !key) return null
+  logClient = createClient(url, key, { auth: { persistSession: false } })
+  return logClient
+}
+
+async function recordSend(entry: {
+  request_id?: string | null
+  message_type?: string
+  notify_kind?: string | null
+  recipient_label?: string | null
+  line_user_id?: string | null
+  ok: boolean
+  http_status?: number | null
+  detail?: string | null
+}) {
+  try {
+    const client = getLogClient()
+    if (!client) return
+    await client.from('line_send_log').insert({
+      message_type: entry.message_type || 'flex',
+      notify_kind: entry.notify_kind ?? null,
+      recipient_label: entry.recipient_label ?? null,
+      line_user_id: entry.line_user_id ?? null,
+      request_id: entry.request_id ?? null,
+      ok: entry.ok,
+      http_status: entry.http_status ?? null,
+      detail: entry.detail ? String(entry.detail).slice(0, 500) : null,
+    })
+  } catch (error) {
+    console.error('Unable to record LINE send log', error)
+  }
+}
+
+/** เริ่มต้นเดือน (00:00 น. ตามเวลาไทย) ของเดือนปัจจุบัน */
+function bangkokMonthStart() {
+  const now = new Date()
+  const bkk = new Date(now.getTime() + 7 * 3600 * 1000)
+  const first = new Date(Date.UTC(bkk.getUTCFullYear(), bkk.getUTCMonth(), 1))
+  return new Date(first.getTime() - 7 * 3600 * 1000)
+}
+
+/**
+ * สถานะโควตาข้อความ LINE ของเดือนปัจจุบัน
+ * - used  = จำนวนข้อความที่ส่งสำเร็จเดือนนี้ (นับจาก line_send_log)
+ * - limit = โควตาสูงสุดต่อเดือนจาก LINE (/v2/bot/message/quota)
+ * ใช้แสดงในหน้าแดชบอร์ดแอดมินเพื่อไม่ให้ใช้เกินจนการแจ้งเตือนหยุดกลางเดือน
+ */
+export async function quotaState() {
+  const client = getLogClient()
+  let used = 0
+  if (client) {
+    try {
+      const { count, error } = await client
+        .from('line_send_log')
+        .select('id', { count: 'exact', head: true })
+        .eq('ok', true)
+        .gte('sent_at', bangkokMonthStart().toISOString())
+      if (!error) used = count || 0
+    } catch (error) {
+      console.error('Unable to count LINE sends', error)
+    }
+  }
+
+  let limit: number | null = null
+  try {
+    const token = Deno.env.get('LINE_CHANNEL_ACCESS_TOKEN')
+    if (token) {
+      const response = await fetch(QUOTA_ENDPOINT, {
+        headers: { Authorization: 'Bearer ' + token },
+      })
+      if (response.ok) {
+        const body = await response.json()
+        if (body?.type === 'limited') limit = Number(body.value)
+        else if (body?.type === 'unlimited') limit = null
+      }
+    }
+  } catch (error) {
+    console.error('Unable to read LINE quota', error)
+  }
+
+  const remaining = limit === null ? null : Math.max(limit - used, 0)
+  const percent = limit === null ? null : Math.min(Math.round((used / limit) * 100), 100)
+  return {
+    used,
+    limit,
+    remaining,
+    percent,
+    resetDay: 1,
+    exhausted: remaining !== null && remaining <= 0,
+    fetchedAt: new Date().toISOString(),
+  }
+}
 
 export const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -53,7 +175,11 @@ export async function resolveGroupId(client?: any): Promise<string> {
 }
 
 /** ส่งข้อความตัวอักษร 1 ข้อความไปยัง userId หรือ groupId */
-export async function pushText(to: string | undefined | null, text: string) {
+export async function pushText(
+  to: string | undefined | null,
+  text: string,
+  meta?: { request_id?: string | null; notify_kind?: string | null; recipient_label?: string | null },
+) {
   const token = Deno.env.get('LINE_CHANNEL_ACCESS_TOKEN')
   if (!token) {
     return { ok: false, skipped: true, reason: 'ยังไม่ได้ตั้งค่า LINE_CHANNEL_ACCESS_TOKEN' }
@@ -75,13 +201,34 @@ export async function pushText(to: string | undefined | null, text: string) {
   })
 
   if (!response.ok) {
+    const detail = await response.text()
+    await recordSend({
+      message_type: 'text',
+      line_user_id: to,
+      request_id: meta?.request_id ?? null,
+      notify_kind: meta?.notify_kind ?? null,
+      recipient_label: meta?.recipient_label ?? null,
+      ok: false,
+      http_status: response.status,
+      detail,
+    })
     return {
       ok: false,
       skipped: false,
       status: response.status,
-      detail: await response.text(),
+      detail,
+      reason: lineErrorReason(response.status, detail),
     }
   }
+  await recordSend({
+    message_type: 'text',
+    line_user_id: to,
+    request_id: meta?.request_id ?? null,
+    notify_kind: meta?.notify_kind ?? null,
+    recipient_label: meta?.recipient_label ?? null,
+    ok: true,
+    http_status: response.status,
+  })
   return { ok: true, skipped: false }
 }
 
@@ -89,6 +236,7 @@ export async function pushFlex(
   to: string | undefined | null,
   altText: string,
   contents: Record<string, unknown>,
+  meta?: { request_id?: string | null; notify_kind?: string | null; recipient_label?: string | null },
 ) {
   const token = Deno.env.get('LINE_CHANNEL_ACCESS_TOKEN')
   if (!token) {
@@ -111,13 +259,34 @@ export async function pushFlex(
   })
 
   if (!response.ok) {
+    const detail = await response.text()
+    await recordSend({
+      message_type: 'flex',
+      line_user_id: to,
+      request_id: meta?.request_id ?? null,
+      notify_kind: meta?.notify_kind ?? null,
+      recipient_label: meta?.recipient_label ?? null,
+      ok: false,
+      http_status: response.status,
+      detail,
+    })
     return {
       ok: false,
       skipped: false,
       status: response.status,
-      detail: await response.text(),
+      detail,
+      reason: lineErrorReason(response.status, detail),
     }
   }
+  await recordSend({
+    message_type: 'flex',
+    line_user_id: to,
+    request_id: meta?.request_id ?? null,
+    notify_kind: meta?.notify_kind ?? null,
+    recipient_label: meta?.recipient_label ?? null,
+    ok: true,
+    http_status: response.status,
+  })
   return { ok: true, skipped: false }
 }
 
@@ -330,6 +499,52 @@ export function bannerRow(text: string, opts?: { background?: string; color?: st
   }
 }
 
+/**
+ * แถบ "อัปเดตล่าสุด" — วางเป็นบรรทัดแรกของการ์ดสถานะทุกฉบับ
+ * บอกผู้รับชัด ๆ ว่าการ์ดนี้คือข้อมูลล่าสุด ณ เวลานี้ และแทนข้อความก่อนหน้า
+ * เพื่อลดความสับสนเมื่อมีการแก้ไขรายละเอียด/ชื่อคนขับ/ข้อมูลใหม่
+ */
+export function latestUpdateBanner(opts?: { note?: string }) {
+  const stamp = formatThaiDateTime(new Date())
+  const text = opts?.note
+    ? `🔄 ข้อมูลล่าสุด ณ ${stamp} — ${opts.note}`
+    : `🔄 นี่คือการแจ้งเตือนอัปเดตล่าสุด (อัปเดต ${stamp}) — แทนข้อความก่อนหน้าทั้งหมด`
+  return bannerRow(text, { background: '#EFF6FF', color: '#1D4ED8' })
+}
+
+/**
+ * รายการ "สิ่งที่เปลี่ยนแปลง" ที่ Admin เพิ่งแก้ (เช่น ชื่อคนขับ, เวลาเดินทาง)
+ * แสดงใต้แถบอัปเดตล่าสุด — ไม่ส่งอะไรถ้าไม่มีการเปลี่ยนแปลง
+ */
+export function changesRow(changes?: string[] | null) {
+  const list = (changes || []).filter((item) => typeof item === 'string' && item.trim())
+  if (!list.length) return null
+  return {
+    type: 'box',
+    layout: 'vertical',
+    backgroundColor: '#FFFBEB',
+    cornerRadius: '8px',
+    paddingAll: '8px',
+    spacing: 'xs',
+    contents: [
+      {
+        type: 'text',
+        text: '✏️ สิ่งที่เปลี่ยนแปลงในฉบับนี้',
+        size: 'sm',
+        weight: 'bold',
+        color: '#92400E',
+      },
+      ...list.slice(0, 8).map((item) => ({
+        type: 'text',
+        text: `• ${item}`.slice(0, 300),
+        size: 'xs',
+        color: '#78350F',
+        wrap: true,
+      })),
+    ],
+  }
+}
+
 export const CAR_TYPE_LABEL: Record<string, string> = {
   van: 'รถตู้',
   pickup: 'รถกระบะ',
@@ -401,7 +616,7 @@ export function buildMissionText({
 export function buildStatusMessage(request: CarRequestPayload, statusLabel: string) {
   return [
     '🚗 ระบบขอใช้รถ ฝ่ายการศึกษา สำนักงานเขตลาดพร้าว',
-    `เลขที่เอกสาร: ${request.doc_number || '-'}`,
+    `หนังสืออ้างอิง: ${request.doc_number || '-'}`,
     `ผู้ขอ: ${request.requester_name || '-'}`,
     `จุดรับ: ${request.pickup_location || '-'}`,
     `วัตถุประสงค์: ${request.purpose || '-'}`,

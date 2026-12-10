@@ -3,11 +3,13 @@ import {
   STATUS_LABEL,
   bannerRow,
   carTypeLabel,
+  changesRow,
   corsHeaders,
   formatThaiDateTimeRange,
   isValidLineId,
   json,
   labelValueRow,
+  latestUpdateBanner,
   pushFlex,
   resolveGroupId,
   statusColor,
@@ -18,6 +20,12 @@ import {
 type Payload = {
   type?: 'status' | 'driver_assigned' | 'request_reminder'
   request?: { id?: string }
+  /** รายการสิ่งที่เปลี่ยนแปลงจากฝั่งเว็บ (เช่น "ชื่อคนขับ: เดิม → ใหม่") */
+  changes?: string[]
+  /** ข้อความโน้ตใต้แถบอัปเดต เช่น "แก้ไขโดยแอดมิน" */
+  updateNote?: string
+  /** ตั้งโดย cron ตอนล้างคิว debounce — ห้ามพักซ้ำอีก (ส่งทันที) */
+  __flush?: boolean
 }
 
 /** เพิ่ม LINE User ID ของผู้ที่เกี่ยวข้องในคำขอเข้า targets */
@@ -49,6 +57,72 @@ function webAppButton(label: string) {
   return { label, uri: base }
 }
 
+// ------------------------------------------------------------
+// 🕐 Debounce รวมข้อความแก้ไขถี่ ๆ (5 นาที/คำขอ)
+// ถ้าส่งข้อความ "สถานะ" ของคำขอเดิมไปแล้วภายใน 5 นาที จะไม่ยิงซ้ำทันที
+// แต่พัก payload ไว้ใน line_notify_queue แล้วให้ cron (trip-reminders ทุก 5 นาที)
+// ส่ง "ฉบับล่าสุด" ของคำขอนั้นรอบถัดไป → ผู้รับได้ข้อความเดียวที่ใหม่ที่สุด
+// ------------------------------------------------------------
+const DEBOUNCE_MS = 5 * 60 * 1000
+/** จำกัดเวลาพักสูงสุดกันการแก้ถี่ต่อเนื่องไม่หยุด (15 นาทีจากฉบับแรกที่พัก) */
+const QUEUE_MAX_AGE_MS = 15 * 60 * 1000
+/** จำนวนครั้งสูงสุดที่จะลองส่งซ้ำเมื่อส่งไม่สำเร็จ (8 × 15 นาที = 2 ชม.) */
+const MAX_FLUSH_ATTEMPTS = 8
+
+/**
+ * คืน true เมื่อต้อง "พักไว้ในคิว" แทนการส่งทันที (ส่งไปแล้วภายใน 5 นาที)
+ * payload ใหม่จะทับฉบับเก่าในคิวเสมอ → ได้ข้อความล่าสุดเสมอ
+ */
+async function shouldQueueInsteadOfSend(
+  admin: ReturnType<typeof createClient>,
+  requestId: string,
+  notifyKinds: string[],
+  payload: Record<string, unknown>,
+) {
+  // cron ล้างคิวส่งซ้ำ → ห้ามเดบ้านซ้ำอีก (ไม่งั้นค้างไม่จบ)
+  if (payload.__flush) return false
+
+  const since = new Date(Date.now() - DEBOUNCE_MS).toISOString()
+  const { data: recent, error } = await admin
+    .from('line_send_log')
+    .select('id')
+    .eq('request_id', requestId)
+    .eq('ok', true)
+    .in('notify_kind', notifyKinds)
+    .gte('sent_at', since)
+    .limit(1)
+  if (error) {
+    console.error('Debounce check failed, sending immediately:', error)
+    return false
+  }
+  if (!recent?.length) return false
+
+  // มีการส่งไปแล้วภายใน 5 นาที → พักไว้ในคิว (ส่งฉบับล่าสุดรอบถัดไป)
+  const { data: existing } = await admin
+    .from('line_notify_queue')
+    .select('created_at')
+    .eq('request_id', requestId)
+    .maybeSingle()
+
+  const createdMs = existing?.created_at ? Date.parse(existing.created_at) : Date.now()
+  const earliest = createdMs + QUEUE_MAX_AGE_MS // อย่าให้ค้างเกิน 15 นาที
+  const sendAfter = Math.min(Date.now() + DEBOUNCE_MS, earliest)
+
+  const { error: upsertError } = await admin.from('line_notify_queue').upsert(
+    {
+      request_id: requestId,
+      payload,
+      send_after: new Date(sendAfter).toISOString(),
+    },
+    { onConflict: 'request_id' },
+  )
+  if (upsertError) {
+    console.error('Unable to queue notification, sending immediately:', upsertError)
+    return false
+  }
+  return true
+}
+
 type FlexAssignment = {
   carLabel?: string
   driverName?: string
@@ -59,6 +133,15 @@ type StatusFlexOptions = {
   banner?: { text: string; background?: string; color?: string }
   note?: string
   button?: { label: string; uri: string } | null
+  /**
+   * แสดงแถบ "อัปเดตล่าสุด" บนสุดของการ์ด — เปิดทุกฉบับสถานะ
+   * เพื่อให้ผู้รับทราบว่าการ์ดนี้คือข้อมูลล่าสุดและแทนข้อความก่อนหน้า
+   */
+  latest?: boolean
+  /** โน้ตใต้แถบอัปเดต เช่น "แก้ไขชื่อคนขับ" */
+  updateNote?: string
+  /** รายการสิ่งที่เปลี่ยนแปลงจากฝั่งเว็บ */
+  changes?: string[]
 }
 
 function statusFlex(
@@ -72,6 +155,11 @@ function statusFlex(
 
   const rows: Record<string, unknown>[] = []
 
+  // 🔄 แถบอัปเดตล่าสุด — บรรทัดแรกของการ์ดสถานะทุกฉบับ (บอกว่าแทนข้อความก่อนหน้า)
+  if (opts?.latest !== false) {
+    rows.push(latestUpdateBanner({ note: opts?.updateNote }))
+  }
+
   // แถบเน้นด้านบน (เช่น แจ้งยกเลิก) — ช่องแรงสายตาก่อนเนื้อหา
   if (opts?.banner) {
     rows.push(
@@ -79,8 +167,12 @@ function statusFlex(
     )
   }
 
+  // ✏️ รายการสิ่งที่เปลี่ยนแปลง (เช่น ชื่อคนขับ/เวลาเดินทาง) ที่ Admin เพิ่งแก้
+  const changes = changesRow(opts?.changes)
+  if (changes) rows.push(changes)
+
   // เนื้อหาแยกเป็น ป้ายกำกับ (ซ้าย ตัวหนา) + ค่า (ขวา ปกติ)
-  rows.push(labelValueRow('เลขที่เอกสาร', request.doc_number || '-'))
+  rows.push(labelValueRow('หนังสืออ้างอิง', request.doc_number || '-'))
   rows.push(labelValueRow('ผู้ขอ', request.requester_name || '-', { valueWeight: 'bold' }))
   const department = (request as Record<string, unknown>).requester_department
   if (department) {
@@ -176,7 +268,13 @@ function statusFlex(
  *  - approved    → 🟢 ใบสั่งงานฉบับทางการ (ล็อกคิว)
  *  - pending / tentative → 🟠 ใบสั่งงานล่วงหน้า (ยังไม่อนุมัติ ผูกพันน้อย อาจเปลี่ยนแปลง)
  */
-function driverFlex(request: CarRequestPayload, carLabel: string, driverName: string, approved = true) {
+function driverFlex(
+  request: CarRequestPayload,
+  carLabel: string,
+  driverName: string,
+  approved = true,
+  opts?: { changes?: string[]; updateNote?: string },
+) {
   const statusText = `${statusEmoji(request.status)} ${
     STATUS_LABEL[String(request.status || '')] || 'อัปเดตสถานะ'
   }`
@@ -216,6 +314,8 @@ function driverFlex(request: CarRequestPayload, carLabel: string, driverName: st
         }),
       }
 
+  const changesBox = changesRow(opts?.changes)
+
   return {
     type: 'bubble',
     styles: { header: { backgroundColor: theme.headerColor } },
@@ -232,8 +332,11 @@ function driverFlex(request: CarRequestPayload, carLabel: string, driverName: st
       layout: 'vertical',
       spacing: 'xs',
       contents: [
+        // 🔄 แถบอัปเดตล่าสุด + ✏️ สิ่งที่เปลี่ยนแปลง (ถ้ามี)
+        latestUpdateBanner({ note: opts?.updateNote }),
+        ...(changesBox ? [changesBox] : []),
         theme.banner,
-        labelValueRow('เลขที่เอกสาร', request.doc_number || '-'),
+        labelValueRow('หนังสืออ้างอิง', request.doc_number || '-'),
         labelValueRow('วัน-เวลา', formatThaiDateTimeRange(request.start_datetime, request.end_datetime), {
           valueWeight: 'bold',
         }),
@@ -267,7 +370,6 @@ Deno.serve(async (req) => {
 
   const authorization = req.headers.get('authorization')
   const accessToken = authorization?.match(/^Bearer\s+(.+)$/i)?.[1]
-  if (!accessToken) return json({ error: 'Unauthorized' }, 401)
 
   const supabaseUrl = Deno.env.get('SUPABASE_URL')
   const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')
@@ -278,17 +380,33 @@ Deno.serve(async (req) => {
   const admin = createClient(supabaseUrl, serviceRoleKey, {
     auth: { autoRefreshToken: false, persistSession: false },
   })
-  const { data: authData, error: authError } = await admin.auth.getUser(accessToken)
-  if (authError || !authData.user) return json({ error: 'Unauthorized' }, 401)
 
-  const { data: profile, error: profileError } = await admin
-    .from('user_profiles')
-    .select('role, approval_status')
-    .eq('auth_user_id', authData.user.id)
-    .maybeSingle()
-  if (profileError) return json({ error: 'Unable to verify user permissions' }, 500)
-  if (!profile || profile.approval_status !== 'approved') {
-    return json({ error: 'An approved account is required' }, 403)
+  // 🔐 อนุญาต 2 ช่องทาง: JWT ของผู้ใช้ที่อนุมัติแล้ว หรือ CRON_SECRET (ใช้โดย trip-reminders
+  //    เพื่อล้างคิวรวมข้อความ debounce) — cron ถือสิทธิ์เสมือนแอดมิน
+  const cronSecret = Deno.env.get('CRON_SECRET')
+  const isCronCall = Boolean(cronSecret && req.headers.get('x-cron-secret') === cronSecret)
+
+  let profile: { role: string; approval_status: string } | null = null
+  let currentUserId: string | null = null
+
+  if (isCronCall) {
+    profile = { role: 'admin', approval_status: 'approved' }
+  } else {
+    if (!accessToken) return json({ error: 'Unauthorized' }, 401)
+    const { data: authData, error: authError } = await admin.auth.getUser(accessToken)
+    if (authError || !authData.user) return json({ error: 'Unauthorized' }, 401)
+    currentUserId = authData.user.id
+
+    const { data: profileRow, error: profileError } = await admin
+      .from('user_profiles')
+      .select('role, approval_status')
+      .eq('auth_user_id', authData.user.id)
+      .maybeSingle()
+    if (profileError) return json({ error: 'Unable to verify user permissions' }, 500)
+    if (!profileRow || profileRow.approval_status !== 'approved') {
+      return json({ error: 'An approved account is required' }, 403)
+    }
+    profile = profileRow
   }
 
   let payload: Payload
@@ -309,6 +427,30 @@ Deno.serve(async (req) => {
 
   // กลุ่มเริ่มต้นจัดการได้จากหน้าเว็บ (line_groups) และมี LINE_GROUP_ID เป็นตัวสำรอง
   const lineGroupId = await resolveGroupId(admin)
+
+  // 🕐 Debounce: ถ้าส่งข้อความ "สถานะ/แจ้งซ้ำ" ของคำขอนี้ไปแล้วภายใน 5 นาที
+  //    (เช่น แอดมินแก้ไขถี่ ๆ แล้วระบบแจ้งทุกครั้ง) → พักไว้ในคิว แล้วให้ cron ส่งฉบับล่าสุดรอบถัดไป
+  //    ยกเว้น: การยกเลิกคำขอ (ต้องแจ้งทันที) และใบสั่งงานคนขับ (ส่งทันทีทุกครั้ง)
+  const debouncedKind =
+    payload.type === 'driver_assigned' || request.status === 'cancelled'
+      ? null
+      : ['status', 'request_reminder']
+  if (debouncedKind) {
+    const queued = await shouldQueueInsteadOfSend(
+      admin,
+      request.id,
+      debouncedKind,
+      payload as unknown as Record<string, unknown>,
+    )
+    if (queued) {
+      return json({
+        ok: true,
+        queued: true,
+        message:
+          'มีการแจ้งเตือนของคำขอนี้ไปแล้วภายใน 5 นาที — ระบบจะส่งข้อความล่าสุดให้อัตโนมัติในไม่ช้า (รวมข้อความเพื่อไม่ให้ถี่เกินไป)',
+      })
+    }
+  }
 
   if (payload.type === 'driver_assigned') {
     if (profile.role !== 'admin') return json({ error: 'Admin access is required' }, 403)
@@ -362,7 +504,13 @@ Deno.serve(async (req) => {
         carLabel,
         driver ? (driver.nickname ? `${driver.nickname} - ${driver.full_name}` : driver.full_name) : request.external_driver_name || 'พนักงานขับรถ',
         isApproved,
+        { changes: payload.changes, updateNote: payload.updateNote },
       ),
+      {
+        request_id: request.id,
+        notify_kind: 'driver_assigned',
+        recipient_label: 'พนักงานขับรถ',
+      },
     )
     return json({ target: 'driver_private', result }, result.ok ? 200 : 502)
   }
@@ -439,11 +587,16 @@ Deno.serve(async (req) => {
       request as CarRequestPayload,
       `${STATUS_LABEL[String(request.status || '')] || 'อัปเดตสถานะ'} • แจ้งซ้ำ`,
       assignment,
+      { changes: payload.changes, updateNote: payload.updateNote },
     )
     const notifications = await Promise.all(
       [...targets].map(async ([recipient, target]) => ({
         target,
-        result: await pushFlex(recipient, 'แจ้งเตือนคำขอใช้รถ', reminder),
+        result: await pushFlex(recipient, 'แจ้งเตือนคำขอใช้รถ', reminder, {
+          request_id: request.id,
+          notify_kind: 'request_reminder',
+          recipient_label: target,
+        }),
       })),
     )
     const allFailed = targets.size === 0 || (notifications.length > 0 && notifications.every(({ result }) => !result.ok))
@@ -458,7 +611,7 @@ Deno.serve(async (req) => {
   }
 
     if (request.status === 'cancelled') {
-    if (profile.role !== 'admin' && request.requester_auth_user_id !== authData.user.id) {
+    if (profile.role !== 'admin' && request.requester_auth_user_id !== currentUserId) {
       return json({ error: 'Only the requester or an admin can notify this cancellation' }, 403)
     }
 
@@ -534,7 +687,7 @@ Deno.serve(async (req) => {
     )
   }
 
-  if (!canManageRequest && request.requester_auth_user_id !== authData.user.id) {
+  if (!canManageRequest && request.requester_auth_user_id !== currentUserId) {
     return json({ error: 'You cannot notify for this request' }, 403)
   }
 
@@ -560,19 +713,26 @@ Deno.serve(async (req) => {
       missingRecipients.push('ผู้ขอ (ไม่พบการเชื่อมบัญชี)')
     }
 
-    // 🟡 แจ้งส่วนตัว Admin ที่เชื่อม LINE แล้ว (พร้อมปุ่มเปิดเว็บแอป)
+    // 🟡 แจ้งส่วนตัว "แอดมิน 1 คนแรกที่เชื่อม LINE" เท่านั้น (จำกัดโควตา — ไม่แจ้งแอดมินทุกราย)
     const { data: admins, error: adminsError } = await admin
       .from('user_profiles')
-      .select('full_name, line_user_id')
+      .select('full_name, line_user_id, created_at')
       .eq('role', 'admin')
       .eq('approval_status', 'approved')
+      .order('created_at', { ascending: true })
     if (adminsError) return json({ error: 'Unable to load admin LINE profiles' }, 500)
-    for (const adminRow of admins || []) {
-      if (adminRow.line_user_id && isValidLineId(adminRow.line_user_id)) {
-        targets.set(adminRow.line_user_id, 'แอดมิน')
-      } else {
-        adminNotice.push(`แอดมิน ${adminRow.full_name || '(ไม่ระบุชื่อ)'} ยังไม่ได้เชื่อม LINE`)
+    const linkedAdmins = (admins || []).filter(
+      (adminRow) => adminRow.line_user_id && isValidLineId(adminRow.line_user_id),
+    )
+    if (linkedAdmins.length) {
+      targets.set(linkedAdmins[0].line_user_id, 'แอดมิน')
+      if (linkedAdmins.length > 1) {
+        adminNotice.push(
+          `จำกัดโควตา: แจ้งแอดมิน 1 คนแรกที่เชื่อม LINE (${linkedAdmins[0].full_name || 'แอดมิน'}) ไม่แจ้งแอดมินทุกราย`,
+        )
       }
+    } else {
+      adminNotice.push('ยังไม่มีแอดมินที่เชื่อม LINE จึงไม่ได้แจ้งแอดมิน (ให้แอดมินเปิดเว็บกด "เข้าสู่ระบบด้วย LINE")')
     }
 
     const adminButton = webAppButton(

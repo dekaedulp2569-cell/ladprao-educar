@@ -4,6 +4,8 @@ import { completeLineLogin, endLineLogin, initializeLineLogin } from '../lib/lin
 
 const AuthContext = createContext(null)
 
+// บทบาทและสถานะของผู้ใช้มาจากแถวในตาราง user_profiles ของบัญชีที่ล็อกอินอยู่เท่านั้น
+// ไม่มีโหมดสลับบทบาทในหน้าเว็บ — ต้องเข้าสู่ระบบด้วย LINE ก่อนทุกครั้ง
 export function AuthProvider({ children }) {
   const [session, setSession] = useState(null)
   const [authLoading, setAuthLoading] = useState(true)
@@ -22,7 +24,7 @@ export function AuthProvider({ children }) {
 
       const { data, error } = await supabase
         .from('user_profiles')
-        .select('id, full_name, position, department, role, approval_status')
+        .select('id, full_name, position, department, role, approval_status, status')
         .eq('auth_user_id', authSession.user.id)
         .maybeSingle()
 
@@ -38,7 +40,8 @@ export function AuthProvider({ children }) {
           position: data.position,
           department: data.department,
           role: data.role,
-          approvalStatus: data.approval_status,
+          approvalStatus: data.approval_status || 'pending',
+          active: data.status !== 'inactive',
         })
       } else {
         setSession(null)
@@ -91,20 +94,19 @@ export function AuthProvider({ children }) {
     setSession(null)
   }
 
-  const value = useMemo(
-    () => ({
+  const value = useMemo(() => {
+    const approved = session?.approvalStatus === 'approved' && session?.active !== false
+    return {
       session,
       logout,
       authLoading,
-      isApproved: session?.approvalStatus === 'approved',
+      isApproved: Boolean(approved),
       isLoggedIn: Boolean(session),
-      isAdmin: session?.approvalStatus === 'approved' && session?.role === 'admin',
+      isAdmin: Boolean(approved) && session?.role === 'admin',
       canManage:
-        session?.approvalStatus === 'approved' &&
-        (session?.role === 'admin' || session?.role === 'head_of_dept'),
-    }),
-    [session, authLoading],
-  )
+        Boolean(approved) && (session?.role === 'admin' || session?.role === 'head_of_dept'),
+    }
+  }, [session, authLoading])
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }

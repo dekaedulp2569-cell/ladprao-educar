@@ -167,7 +167,7 @@ export function LineGroupsPanel({ onError }) {
     <div className="space-y-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h3 className="text-lg font-bold text-slate-800">จัดการกลุ่ม LINE</h3>
+          <h3 className="text-lg font-bold text-[#123a6b]">จัดการกลุ่ม LINE</h3>
           <p className="text-xs text-slate-500">
             ทั้งหมด {groups.length} กลุ่ม · กลุ่มเริ่มต้น:{' '}
             <span className="font-semibold text-emerald-700">
@@ -178,7 +178,7 @@ export function LineGroupsPanel({ onError }) {
         <button
           type="button"
           onClick={openAdd}
-          className="rounded-xl bg-brand-700 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-brand-800"
+          className="lp-btn lp-btn-primary lp-btn-sm shadow-sm transition hover:bg-brand-800"
         >
           ➕ เพิ่มกลุ่ม LINE
         </button>
@@ -214,73 +214,67 @@ export function LineGroupsPanel({ onError }) {
               <button
                 type="button"
                 onClick={openAdd}
-                className="mt-3 rounded-xl bg-brand-700 px-4 py-2 text-xs font-semibold text-white hover:bg-brand-800"
+                className="mt-3 lp-btn lp-btn-primary lp-btn-sm hover:bg-brand-800"
               >
                 เพิ่มกลุ่ม LINE
               </button>
             }
           />
         ) : (
-          <div className="space-y-2">
+          <div>
             {groups.map((group) => (
-              <div
-                key={group.id}
-                className={`rounded-2xl border p-4 transition ${
-                  group.is_default
-                    ? 'border-emerald-300 bg-emerald-50/50'
-                    : 'border-slate-200 bg-white hover:border-slate-300'
-                }`}
-              >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="text-sm font-semibold text-slate-800">{group.name}</p>
-                      {group.is_default ? (
-                        <span className="rounded-full border border-emerald-200 bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
-                          กลุ่มเริ่มต้น
-                        </span>
-                      ) : null}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void copyGroupId(group)}
-                      title="คัดลอก Group ID"
-                      className="mt-1 block max-w-full truncate rounded bg-slate-100 px-2 py-1 font-mono text-[11px] text-slate-600 hover:bg-slate-200"
-                    >
-                      {group.group_id} 📋
-                    </button>
-                    {group.note ? (
-                      <p className="mt-1 text-xs text-slate-500">{group.note}</p>
-                    ) : null}
+              <div key={group.id} className="lp-rowcard" style={{ alignItems: 'flex-start' }}>
+                <div>
+                  <h4>
+                    {group.name}
+                    {group.is_default ? ' · กลุ่มเริ่มต้น' : ''}
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={() => void copyGroupId(group)}
+                    title="คัดลอก Group ID"
+                    className="mono small muted"
+                    style={{ border: 0, background: 'none', padding: 0, cursor: 'pointer' }}
+                  >
+                    {group.group_id} 📋
+                  </button>
+                  <p className="small" style={{ margin: '4px 0 0' }}>
+                    {group.note || 'ใช้ส่งแจ้งเตือนตามอีเวนต์ที่เลือก'}
+                  </p>
+                  <div className="pillrow mt8">
+                    <span className={`lp-badge ${group.notify_approved ? 'b-ok' : 'b-mute'}`}>อนุมัติแล้ว</span>
+                    <span className={`lp-badge ${group.notify_daily_summary ? 'b-ok' : 'b-mute'}`}>ตารางรายวัน</span>
+                    <span className={`lp-badge ${group.notify_weekly_summary ? 'b-ok' : 'b-mute'}`}>ตารางรายสัปดาห์</span>
+                    <span className={`lp-badge ${group.notify_new_request ? 'b-ok' : 'b-mute'}`}>คำขอใหม่</span>
+                    <span className={`lp-badge ${group.notify_trip_reminder ? 'b-ok' : 'b-mute'}`}>เตือนก่อนเดินทาง</span>
+                    <span className={`lp-badge ${group.notify_cancelled ? 'b-ok' : 'b-mute'}`}>ยกเลิก</span>
                   </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {!group.is_default ? (
-                      <button
-                        type="button"
-                        onClick={() => void setDefault(group)}
-                        disabled={busy}
-                        className="rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-50 disabled:opacity-60"
-                      >
-                        ตั้งเป็นกลุ่มเริ่มต้น
-                      </button>
-                    ) : null}
+                </div>
+                <div className="side">
+                  <span className={`lp-badge ${group.is_active === false ? 'b-mute' : 'b-teal'}`}>
+                    {group.is_active === false ? 'ปิดใช้งาน' : 'เชื่อมแล้ว'}
+                  </span>
+                  {!group.is_default ? (
                     <button
                       type="button"
-                      onClick={() => openEdit(group)}
-                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
-                    >
-                      ✏️ แก้ไข
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void remove(group)}
+                      onClick={() => void setDefault(group)}
                       disabled={busy}
-                      className="rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-medium text-rose-600 transition hover:bg-rose-50 disabled:opacity-60"
+                      className="lp-btn lp-btn-soft lp-btn-sm"
                     >
-                      🗑️ ลบ
+                      ตั้งเป็นกลุ่มเริ่มต้น
                     </button>
-                  </div>
+                  ) : null}
+                  <button type="button" onClick={() => openEdit(group)} className="lp-btn lp-btn-soft lp-btn-sm">
+                    แก้ไข
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void remove(group)}
+                    disabled={busy}
+                    className="lp-btn lp-btn-danger lp-btn-sm"
+                  >
+                    ลบ
+                  </button>
                 </div>
               </div>
             ))}
@@ -350,14 +344,14 @@ export function LineGroupsPanel({ onError }) {
             <button
               type="button"
               onClick={() => setModalOpen(false)}
-              className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-50"
+              className="lp-btn lp-btn-soft lp-btn-sm transition hover:bg-slate-50"
             >
               ยกเลิก
             </button>
             <button
               type="submit"
               disabled={busy}
-              className="rounded-xl bg-brand-700 px-4 py-2 text-xs font-semibold text-white transition hover:bg-brand-800 disabled:opacity-60"
+              className="lp-btn lp-btn-primary lp-btn-sm transition hover:bg-brand-800 disabled:opacity-60"
             >
               {busy ? 'กำลังบันทึก...' : 'บันทึก'}
             </button>

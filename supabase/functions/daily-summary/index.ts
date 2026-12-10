@@ -1,18 +1,19 @@
 // Supabase Edge Function: daily-summary
-// โหมดรายวัน: ส่งเวลา 15:30 น. (สรุปงานพรุ่งนี้)
-// โหมดรายสัปดาห์: ส่งวันอาทิตย์ 14:00 น. (สรุปจันทร์-อาทิตย์สัปดาห์ถัดไป แยกตามคนขับ)
+// โหมดรายวัน: ส่งเวลา 16:00 น. (สรุปงานพรุ่งนี้) เข้ากลุ่ม LINE ฝ่ายการศึกษาเท่านั้น
+// โหมดรายสัปดาห์: ส่งวันอาทิตย์ 14:00 น. (สรุปจันทร์-อาทิตย์สัปดาห์ถัดไป) แยกเป็นรายคนขับ
+//   — ทั้งสองโหมดส่งเข้ากลุ่มเท่านั้น ไม่ส่งข้อความส่วนตัวถึงคนขับ
+//   — คนขับได้รับเฉพาะแจ้งเตือนก่อนออกรถ 60/30/10 นาที จาก trip-reminders
 //
 // ตั้งค่า secrets:
 //   LINE_CHANNEL_ACCESS_TOKEN, LINE_GROUP_ID (ตัวสำรอง), CRON_SECRET (แนะนำ)
 //   SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY (มีให้อัตโนมัติใน Edge Function)
 //
 // pg_cron:
-//   daily-summary:  '30 8 * * *'  (08:30 UTC = 15:30 เวลาไทย)
+//   daily-summary:  '0 9 * * *'   (09:00 UTC = 16:00 เวลาไทย)
 //   weekly-summary: '0 7 * * 0'   (07:00 UTC = 14:00 เวลาไทย วันอาทิตย์)
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import {
-  buildMissionText,
   carTypeLabel,
   corsHeaders,
   formatThaiDate,
@@ -64,80 +65,6 @@ function weekdayShort(value?: string | null) {
 function bangkokDateKey(date: Date) {
   const local = new Date(date.getTime() + BANGKOK_OFFSET_MINUTES * 60 * 1000)
   return local.toISOString().slice(0, 10)
-}
-
-/** เลขลำดับภารกิจในบล็อก: 1️⃣ 2️⃣ ... 9️⃣ และ 10. ขึ้นไป */
-function missionSeq(index: number) {
-  return index <= 9 ? `${index}\uFE0F\u20E3` : `${index}.`
-}
-
-/**
- * การ์ดส่วนตัว (สรุปรายวัน): หัวข้อ "📅 วัน...ที่ 09 พ.ย. 2569" +
- * บรรทัดแรกใต้หัวข้อบอกบริบทผู้รับ (งานขับรถของคุณ / คำขอใช้รถของคุณ / ...)
- * บล็อกละ 1 ภารกิจ (หลายบรรทัดใน text เดียว) — แบ่งหน้าตามจำนวนบรรทัด
- */
-function summaryContents(title: string, subtitle: string, blocks: string[], color: string) {
-  const pages: string[][] = []
-  let current: string[] = []
-  let lineCount = 0
-  for (const block of blocks) {
-    const blockLines = block.split('\n').length
-    if (current.length && lineCount + blockLines > 14) {
-      pages.push(current)
-      current = []
-      lineCount = 0
-    }
-    current.push(block)
-    lineCount += blockLines
-  }
-  pages.push(current)
-
-  return pages.map((page, pageIndex) => {
-    const bodyContents: Record<string, unknown>[] = []
-    if (pageIndex === 0 && subtitle) {
-      bodyContents.push({
-        type: 'text',
-        text: subtitle,
-        size: 'sm',
-        weight: 'bold',
-        color: '#0369A1',
-        wrap: true,
-      })
-    }
-    if (page.length) {
-      for (const block of page) {
-        bodyContents.push({ type: 'text', text: block, size: 'sm', color: '#374151', wrap: true })
-      }
-    } else {
-      bodyContents.push({
-        type: 'text',
-        text: 'ไม่มีรายการที่ได้รับอนุมัติ',
-        size: 'sm',
-        color: '#4B5563',
-        wrap: true,
-      })
-    }
-    return {
-      type: 'bubble',
-      styles: { header: { backgroundColor: color } },
-      header: {
-        type: 'box',
-        layout: 'vertical',
-        contents: [
-          {
-            type: 'text',
-            text: 'EduLP Car • สรุปงานพรุ่งนี้ (15:30 น.)',
-            color: '#E0F2FE',
-            size: 'sm',
-            weight: 'bold',
-            wrap: true,
-          },
-          { type: 'text', text: title, color: '#FFFFFF', size: 'md', weight: 'bold', wrap: true },
-        ],
-      },
-      body: { type: 'box', layout: 'vertical', spacing: 'sm', contents: bodyContents },
-    }
-  })
 }
 
 /** 🔵 การ์ดกลุ่มสรุป: หัวกลุ่มคนขับ (สีฟ้า) + บรรทัดรถ · เวลา ⏰ · ปลายทาง 📍 แยกบรรทัด */
@@ -233,7 +160,7 @@ function dailyGroupContents(
         contents: [
           {
             type: 'text',
-            text: 'EduLP Car • สรุปงานพรุ่งนี้ (15:30 น.)',
+            text: 'EduLP Car • สรุปงานพรุ่งนี้ (16:00 น.)',
             color: '#E0F2FE',
             size: 'xs',
             weight: 'bold',
@@ -324,8 +251,6 @@ function weeklySummaryContents(
   }
   return [cards.length === 1 ? cards[0] : { type: 'carousel', contents: cards }]
 }
-
-type Recipient = { label: string; lines: string[] }
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
@@ -453,32 +378,49 @@ Deno.serve(async (req) => {
       ])
     }
 
-    // คนขับที่ไม่มีงานในสัปดาห์นี้ ก็ยังแสดงการ์ดว่าไม่มีงาน
-    for (const [, driver] of driverById) {
-      const driverLabel = `${driver.nickname ? driver.nickname + ' - ' : ''}${driver.full_name}`
-      if (!driverGroups.has(driverLabel)) {
-        driverGroups.set(driverLabel, [])
-      }
-    }
-
     const results: unknown[] = []
     const lineGroupId = await resolveGroupId(supabase)
 
     const dayLabel = formatThaiDate(nextMonday)
     const endDayLabel = formatThaiDate(nextSunday)
+    const weekTitle = `📅 วันจันทร์ที่ ${dayLabel} – วันอาทิตย์ที่ ${endDayLabel}`
 
-    for (const contents of weeklySummaryContents(
-      `📅 วันจันทร์ที่ ${dayLabel} – วันอาทิตย์ที่ ${endDayLabel}`,
-      driverGroups,
-      SUMMARY_COLOR,
-    )) {
-      results.push(
-        await pushFlex(
-          lineGroupId,
-          `สรุปตารางงานรายสัปดาห์ ${dayLabel} ถึง ${endDayLabel}`,
-          contents,
-        ),
-      )
+    // 🔵 ส่งเข้ากลุ่มเท่านั้น และแยกเป็นรายคนขับ (คนละ 1 ข้อความ)
+    // ไม่ส่งข้อความส่วนตัวถึงคนขับ — คนขับได้รับเฉพาะแจ้งเตือน 60/30/10 นาที
+    const driversWithJobs = Array.from(driverGroups.entries()).filter(
+      ([, blocks]) => blocks.length > 0,
+    )
+
+    if (!driversWithJobs.length) {
+      for (const contents of weeklySummaryContents(
+        weekTitle,
+        new Map([['ภาพรวมฝ่ายการศึกษา', []]]),
+        SUMMARY_COLOR,
+      )) {
+        results.push(
+          await pushFlex(
+            lineGroupId,
+            `สรุปตารางงานรายสัปดาห์ ${dayLabel} ถึง ${endDayLabel}`,
+            contents,
+          ),
+        )
+      }
+    }
+
+    for (const [driverName, blocks] of driversWithJobs) {
+      for (const contents of weeklySummaryContents(
+        weekTitle,
+        new Map([[driverName, blocks]]),
+        SUMMARY_COLOR,
+      )) {
+        results.push(
+          await pushFlex(
+            lineGroupId,
+            `ตารางงานคนขับ ${driverName} (${dayLabel} - ${endDayLabel})`,
+            contents,
+          ),
+        )
+      }
     }
 
     const failed = results.some(
@@ -517,19 +459,8 @@ Deno.serve(async (req) => {
 
   if (error) return json({ error: error.message }, 500)
 
-  const personal = new Map<string, Recipient>()
   const dailyGroups: DailyGroup[] = []
   const groupByKey = new Map<string, DailyGroup>()
-
-  const addPersonalLine = (lineUserId: string, label: string, line: string) => {
-    if (!lineUserId) return
-    const current = personal.get(lineUserId)
-    if (current) {
-      if (!current.lines.includes(line)) current.lines.push(line)
-      return
-    }
-    personal.set(lineUserId, { label, lines: [line] })
-  }
 
   for (let i = 0; i < (jobs || []).length; i += 1) {
     const job = jobs[i]
@@ -539,12 +470,6 @@ Deno.serve(async (req) => {
       ? `${car.license_plate} (${carTypeLabel(car.car_type)})`
       : job.external_car_info || 'ไม่ระบุรถ'
     const driverLabel = driver?.full_name || job.external_driver_name || 'ยังไม่ระบุคนขับ'
-
-    const missionText = buildMissionText({
-      request: job as Record<string, unknown>,
-      carLabel,
-      driverLabel,
-    })
 
     // 🔵 กลุ่มสรุปสำหรับประกาศใน LINE Group: จัดกลุ่มตาม คนขับ + รถ
     const groupKey = `${driverLabel} • ${carLabel}`
@@ -560,51 +485,12 @@ Deno.serve(async (req) => {
       time: `${formatThaiTime(job.start_datetime)} - ${formatThaiTime(job.end_datetime)} น.`,
       dest: destination,
     })
-
-    if (driver?.line_user_id) {
-      addPersonalLine(driver.line_user_id, 'งานขับรถของคุณ', missionText)
-    }
-
-    if (Array.isArray(job.related_line_user_ids)) {
-      for (const relatedId of job.related_line_user_ids) {
-        if (typeof relatedId === 'string' && relatedId.trim()) {
-          addPersonalLine(relatedId.trim(), 'รายการใช้รถที่คุณเกี่ยวข้อง', missionText)
-        }
-      }
-    }
-
-    if (job.requester_auth_user_id) {
-      const { data: requester } = await supabase
-        .from('user_profiles')
-        .select('line_user_id')
-        .eq('auth_user_id', job.requester_auth_user_id)
-        .maybeSingle()
-      if (requester?.line_user_id) {
-        addPersonalLine(requester.line_user_id, 'คำขอใช้รถของคุณ', missionText)
-      }
-    }
   }
 
   const results: unknown[] = []
   const dayLabel = formatThaiDate(dayStart)
   const fullDayLabel = formatThaiDayDate(dayStart)
   const lineGroupId = await resolveGroupId(supabase)
-
-  for (const [lineUserId, recipient] of personal) {
-    // ใส่เลขลำดับ 1️⃣ 2️⃣ ... ตามลำดับของผู้รับแต่ละคน (คนขับ/ผู้ขอ/ผู้เกี่ยวข้อง คนละชุด)
-    const blocks = recipient.lines.map((block, index) => {
-      const [first, ...rest] = block.split('\n')
-      return [`${missionSeq(index + 1)} ${first}`, ...rest].join('\n')
-    })
-    for (const contents of summaryContents(
-      `📅 ${fullDayLabel}`,
-      recipient.label,
-      blocks,
-      SUMMARY_COLOR,
-    )) {
-      results.push(await pushFlex(lineUserId, `สรุปงานประจำวัน ${dayLabel}`, contents))
-    }
-  }
 
   for (const contents of dailyGroupContents(
     `📅 ${fullDayLabel}`,
@@ -626,7 +512,6 @@ Deno.serve(async (req) => {
       type: 'daily',
       date: dayKey,
       jobs: jobs?.length || 0,
-      personalRecipients: personal.size,
       groupJobs: dailyGroups.reduce((sum, group) => sum + group.jobs.length, 0),
       groupConfigured: Boolean(lineGroupId),
       results,

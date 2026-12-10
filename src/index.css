@@ -35,16 +35,17 @@
 @theme {
   --font-sans: "Sarabun", system-ui, sans-serif;
 
-  --color-brand-50: #ecfdf5;
-  --color-brand-100: #d1fae5;
-  --color-brand-200: #a7f3d0;
-  --color-brand-300: #6ee7b7;
-  --color-brand-400: #34d399;
-  --color-brand-500: #10b981;
-  --color-brand-600: #059669;
-  --color-brand-700: #047857;
-  --color-brand-800: #065f46;
-  --color-brand-900: #064e3b;
+  /* โทนสีตาม design-preview: กรมท่า + น้ำเงิน + ครีม (เดิมเป็นโทนเขียว) */
+  --color-brand-50: #eff6ff;
+  --color-brand-100: #dbeafe;
+  --color-brand-200: #bfdbfe;
+  --color-brand-300: #93c5fd;
+  --color-brand-400: #60a5fa;
+  --color-brand-500: #2f81cf;
+  --color-brand-600: #1e6fbf;
+  --color-brand-700: #1b5fa8;
+  --color-brand-800: #123a6b;
+  --color-brand-900: #0b2747;
 }
 
 html {
@@ -54,8 +55,8 @@ html {
 
 body {
   margin: 0;
-  background-color: #f8fafc;
-  color: #1e293b;
+  background-color: #f4f8fc;
+  color: #0f2540;
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
 }

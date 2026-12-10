@@ -309,15 +309,17 @@ export function fiscalYearOf(value) {
   if (Number.isNaN(date.getTime())) return null
   const year = date.getFullYear()
   const month = date.getMonth() // 0 = ม.ค.
-  const startYear = month >= 9 ? year : year - 1
-  return startYear + 543
+  // ตั้งแต่วันที่ 1 ต.ค. เป็นต้นไป นับเป็นปีงบประมาณของปีถัดไป
+  // เช่น ธ.ค. 2026 อยู่ในปีงบประมาณ 2570 (1 ต.ค. 2569 - 30 ก.ย. 2570)
+  const fiscalStartYear = month >= 9 ? year + 1 : year
+  return fiscalStartYear + 543
 }
 
 export function fiscalYearRange(fiscalYearBE) {
-  const startYear = fiscalYearBE - 543
+  const startGregorianYear = fiscalYearBE - 544
   return {
-    start: new Date(startYear, 9, 1, 0, 0, 0),
-    end: new Date(startYear + 1, 9, 30, 23, 59, 59),
+    start: new Date(startGregorianYear, 9, 1, 0, 0, 0),
+    end: new Date(startGregorianYear + 1, 9, 30, 23, 59, 59),
   }
 }
 

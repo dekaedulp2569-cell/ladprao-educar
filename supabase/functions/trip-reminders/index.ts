@@ -115,7 +115,7 @@ function reminderFlex(
   } else {
     // 🔴 แจ้งซ้ำ 60 นาที: ใบสั่งงานฉบับเต็ม เหมือนที่ส่งตอนอนุมัติ
     rows.push(
-      labelValueRow('เลขที่เอกสาร', req.doc_number || '-'),
+      labelValueRow('หนังสืออ้างอิง', req.doc_number || '-'),
       labelValueRow('วัน-เวลา', when, { valueWeight: 'bold' }),
       labelValueRow('จุดรับ (ต้นทาง)', pickup),
       labelValueRow('ปลายทาง', destination),

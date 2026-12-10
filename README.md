@@ -79,7 +79,7 @@ src/
 supabase/
   functions/line-auth/      # ตรวจสอบ LINE ID token และออก Supabase session
   functions/line-notify/     # แจ้งเตือน LINE
-  functions/daily-summary/   # สรุปงาน 15:00 น.
+  functions/daily-summary/   # สรุปงาน 16:00 น. + รายสัปดาห์ (อาทิตย์ 14:00 น.)
   migrations/                # RLS และ schema สำหรับ LINE Login
   rls_demo.sql               # RLS โหมด Demo
   schema.sql                 # สร้างตาราง (อ้างอิง)

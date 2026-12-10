@@ -60,7 +60,7 @@ export async function notifyLine(payload) {
 export function buildStatusMessage(request, statusLabel) {
   const lines = [
     '🚗 ระบบขอใช้รถ ฝ่ายการศึกษา สำนักงานเขตลาดพร้าว',
-    `เลขที่เอกสาร: ${request.doc_number || '-'}`,
+    `หนังสืออ้างอิง: ${request.doc_number || '-'}`,
     `ผู้ขอ: ${request.requester_name || '-'}`,
     `วัตถุประสงค์: ${request.purpose || '-'}`,
     `ปลายทาง: ${formatDestinationWithProvince(request.destination, request.destination_province) || '-'}`,

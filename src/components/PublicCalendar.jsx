@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { supabase } from '../lib/supabase'
+import { useAuth } from '../context/AuthContext'
 import {
   STATUS,
   classNames,
@@ -9,9 +10,9 @@ import {
   formatTime,
   monthLabel,
 } from '../lib/helpers'
-import { Card, EmptyState, SectionTitle, Spinner } from './ui'
+import { Card, EmptyState, Spinner } from './ui'
 
-const WEEKDAYS = ['อา.', 'จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.']
+const WEEKDAYS = ['อา', 'จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส']
 
 const THAI_WEEKDAYS_FULL = ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์']
 
@@ -22,19 +23,34 @@ function carIcon(carType) {
   return CAR_ICONS[carType] || '🚗'
 }
 
+// ช่องปฏิทินแบบต้นแบบ: วันที่ของเดือนก่อน/ถัดไปแสดงเป็นช่องจาง (out)
 function monthMatrix(year, month) {
   const firstDay = new Date(year, month, 1).getDay()
   const daysInMonth = new Date(year, month + 1, 0).getDate()
   const cells = []
-  for (let i = 0; i < firstDay; i += 1) cells.push(null)
-  for (let day = 1; day <= daysInMonth; day += 1) {
-    cells.push(new Date(year, month, day))
+  for (let i = firstDay; i > 0; i -= 1) {
+    cells.push({ date: new Date(year, month, 1 - i), out: true })
   }
-  while (cells.length % 7 !== 0) cells.push(null)
+  for (let day = 1; day <= daysInMonth; day += 1) {
+    cells.push({ date: new Date(year, month, day), out: false })
+  }
+  while (cells.length % 7 !== 0) {
+    const nextDay = cells.length - firstDay - daysInMonth + 1
+    cells.push({ date: new Date(year, month + 1, nextDay), out: true })
+  }
   return cells
 }
 
-export function PublicCalendar() {
+// สีของรายการในปฏิทินตามสถานะ (ตรงกับ legend ใต้ปฏิทิน)
+const EVENT_TONE = {
+  approved: 'ev-ok',
+  tentative: 'ev-warn',
+  pending: 'ev-info',
+  cancelled: 'ev-mute',
+}
+
+export function PublicCalendar({ onRequest }) {
+  const { session } = useAuth()
   const today = new Date()
   const [year, setYear] = useState(today.getFullYear())
   const [month, setMonth] = useState(today.getMonth())
@@ -55,10 +71,9 @@ export function PublicCalendar() {
     setError('')
     const [requestResult, carResult, driverResult] = await Promise.all([
       supabase
-        .from('public_car_calendar')
-        // selectทุกคอลัมน์ของ view — รองรับทั้งก่อน/หลังรัน migration เพิ่ม assigned_driver_id
+        .from('public_car_calendar_v2')
         .select('*')
-        .in('status', ['approved', 'tentative'])
+        .in('status', ['approved', 'tentative', 'pending'])
         .order('start_datetime', { ascending: true }),
       supabase.from('cars').select('*').order('created_at', { ascending: true }),
       // ชื่อคนขับจาก view กลาง (เปิดอ่านได้ทั้งสาธารณะ/ผู้ใช้) — ถ้าล้มเหลว ปฏิทินยังใช้งานได้ปกติ
@@ -132,42 +147,13 @@ export function PublicCalendar() {
     setSelectedKey(dateKey(now))
   }
 
-  const monthRequestCount = useMemo(() => {
-    const prefix = `${year}-${String(month + 1).padStart(2, '0')}`
-    let count = 0
-    eventsByDay.forEach((events, key) => {
-      if (key.startsWith(prefix)) count += events.length
-    })
-    return count
-  }, [eventsByDay, year, month])
-
-  // แถบสรุปวันนี้: งานที่คาบวันนี้ (ทุกสถานะที่แสดงบนปฏิทิน) + รถที่ยังว่าง
-  // ใช้ข้อมูลรวมไม่ผ่านตัวกรองรถ เพื่อให้จำนวน "รถว่าง" ถูกต้องเสมอ
-  const todayAllEvents = useMemo(() => {
-    const now = new Date()
-    const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-    const dayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
-    return requests.filter((request) => {
-      const start = new Date(request.start_datetime)
-      const end = new Date(request.end_datetime)
-      return (
-        !Number.isNaN(start.getTime()) &&
-        !Number.isNaN(end.getTime()) &&
-        start < dayEnd &&
-        end > dayStart
-      )
-    })
-  }, [requests])
-
-  const todayCount = useMemo(() => {
-    if (carFilter === 'all') return todayAllEvents.length
-    return todayAllEvents.filter((item) => item.assigned_car_id === carFilter).length
-  }, [todayAllEvents, carFilter])
-
-  const freeCarsCount = useMemo(() => {
-    const busyCarIds = new Set(todayAllEvents.map((item) => item.assigned_car_id).filter(Boolean))
-    return cars.filter((car) => !busyCarIds.has(car.id)).length
-  }, [todayAllEvents, cars])
+  const pickDay = (date, out) => {
+    setSelectedKey(dateKey(date))
+    if (out) {
+      setYear(date.getFullYear())
+      setMonth(date.getMonth())
+    }
+  }
 
   // แท็บรายการคิว: งานที่ยังไม่จบ (end > วันนี้) เรียงตามวัน-เวลา จัดกลุ่มตามวันเริ่ม
   const upcomingGroups = useMemo(() => {
@@ -195,217 +181,119 @@ export function PublicCalendar() {
   }, [filteredRequests])
 
   return (
-    <div className="space-y-5">
-      <div className="rounded-2xl bg-gradient-to-br from-brand-700 via-brand-800 to-emerald-900 px-5 py-6 text-white shadow-lg sm:px-8 sm:py-8">
-        <p className="text-xs font-medium tracking-wide text-brand-100 sm:text-sm">
-          สำนักงานเขตลาดพร้าว · ฝ่ายการศึกษา
-        </p>
-        <h1 className="mt-2 text-2xl font-bold leading-tight sm:text-3xl">
-          ปฏิทินสถานะการใช้รถราชการ
-        </h1>
-        <p className="mt-2 max-w-2xl text-sm leading-relaxed text-brand-100">
-          ตรวจสอบวันและเวลาที่รถว่างได้ทันที ไม่ต้องเข้าสู่ระบบ
-          เพื่อป้องกันการจองซ้ำซ้อนก่อนยื่นคำขอใช้รถ
-        </p>
-        <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3">
-          <div className="rounded-xl bg-white/10 px-4 py-3 backdrop-blur">
-            <p className="text-xs text-brand-100">รถในระบบ</p>
-            <p className="mt-1 text-xl font-bold">{cars.length} คัน</p>
-          </div>
-          <div className="rounded-xl bg-white/10 px-4 py-3 backdrop-blur">
-            <p className="text-xs text-brand-100">รายการเดือนนี้</p>
-            <p className="mt-1 text-xl font-bold">{monthRequestCount} รายการ</p>
-          </div>
-          <div className="rounded-xl bg-white/10 px-4 py-3 backdrop-blur">
-            <p className="text-xs text-brand-100">อนุมัติแล้ว</p>
-            <p className="mt-1 text-xl font-bold">
-              {requests.filter((item) => item.status === 'approved').length} รายการ
-            </p>
-          </div>
-        </div>
-        {/* แถบสรุปสถานะวันนี้: คิวเดินทางวันนี้ + รถที่ยังว่าง */}
-        <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-white/25 bg-white/15 px-4 py-2.5 text-sm font-semibold backdrop-blur">
-          <span>📅 วันนี้มีคิวเดินทาง <b>{todayCount} งาน</b></span>
-          <span className="hidden text-white/50 sm:inline">|</span>
-          <span>🚗 รถว่างพร้อมใช้งาน <b>{freeCarsCount} คัน</b></span>
-        </div>
-      </div>
-
+    <div className="lp-wrap py-6">
       {error ? (
-        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+        <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
           {error}
         </div>
       ) : null}
 
       <Card className="overflow-hidden">
-        {/* แถบสลับมุมมอง: ปฏิทินรายเดือน / รายการคิวรถ (อ่านง่ายบนมือถือ) */}
-        <div className="flex gap-2 px-4 pt-4 sm:px-6">
-          <button
-            type="button"
-            onClick={() => setView('calendar')}
-            className={classNames(
-              'rounded-t-xl border border-b-0 px-3.5 py-2 text-xs font-semibold transition sm:text-sm',
-              view === 'calendar'
-                ? 'border-slate-200 bg-white text-brand-700'
-                : 'border-transparent bg-slate-100 text-slate-500 hover:bg-slate-200/70',
-            )}
-          >
-            📅 ปฏิทินรายเดือน
-          </button>
-          <button
-            type="button"
-            onClick={() => setView('list')}
-            className={classNames(
-              'rounded-t-xl border border-b-0 px-3.5 py-2 text-xs font-semibold transition sm:text-sm',
-              view === 'list'
-                ? 'border-slate-200 bg-white text-brand-700'
-                : 'border-transparent bg-slate-100 text-slate-500 hover:bg-slate-200/70',
-            )}
-          >
-            📋 รายการคิวรถ (อ่านง่ายบนมือถือ)
-          </button>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-6">
-          {view === 'calendar' ? (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => moveMonth(-1)}
-                className="rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-600 transition hover:bg-slate-50"
-                aria-label="เดือนก่อนหน้า"
-              >
-                ‹
-              </button>
-              <p className="min-w-[9rem] text-center text-base font-semibold text-slate-800 sm:text-lg">
-                {monthLabel(year, month)}
-              </p>
-              <button
-                type="button"
-                onClick={() => moveMonth(1)}
-                className="rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-600 transition hover:bg-slate-50"
-                aria-label="เดือนถัดไป"
-              >
-                ›
-              </button>
-              <button
-                type="button"
-                onClick={goToday}
-                className="ml-1 rounded-lg border border-brand-200 bg-brand-50 px-3 py-2 text-xs font-medium text-brand-700 transition hover:bg-brand-100"
-              >
-                วันนี้
-              </button>
-            </div>
-          ) : (
-            <p className="text-sm font-semibold text-slate-700">📋 รายการนับจากวันนี้เป็นต้นไป</p>
-          )}
-
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="lp-cardhead">
+          <h3>{view === 'calendar' ? monthLabel(year, month) : 'รายการคิวรถนับจากวันนี้'}</h3>
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            {view === 'calendar' ? (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => moveMonth(-1)}
+                  className="lp-btn lp-btn-soft lp-btn-sm"
+                  aria-label="เดือนก่อนหน้า"
+                >
+                  ‹
+                </button>
+                <button type="button" onClick={goToday} className="lp-btn lp-btn-soft lp-btn-sm">
+                  วันนี้
+                </button>
+                <button
+                  type="button"
+                  onClick={() => moveMonth(1)}
+                  className="lp-btn lp-btn-soft lp-btn-sm"
+                  aria-label="เดือนถัดไป"
+                >
+                  ›
+                </button>
+              </div>
+            ) : null}
             <select
               value={carFilter}
               onChange={(event) => setCarFilter(event.target.value)}
-              className="rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-100"
+              className="lp-input w-auto max-w-[220px] py-1.5 text-xs"
             >
-              <option value="all">🚗 รถทั้งหมด ({cars.length} คัน)</option>
+              <option value="all">ทุกรถ ({cars.length} คัน)</option>
               {cars.map((car) => (
                 <option key={car.id} value={car.id}>
                   {carIcon(car.car_type)} {carTypeDisplay(car.car_type)} ({car.license_plate})
                 </option>
               ))}
             </select>
-            <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
-              <span className="h-2 w-2 rounded-full bg-emerald-500" /> อนุมัติแล้ว
-            </span>
-            <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
-              <span className="h-2 w-2 rounded-full bg-amber-500" /> รอ ผอ.เขต
-            </span>
+            <button
+              type="button"
+              onClick={() => setView(view === 'calendar' ? 'list' : 'calendar')}
+              className="lp-btn lp-btn-primary lp-btn-sm"
+            >
+              {view === 'calendar' ? 'รายการคิวรถ' : 'ปฏิทิน'}
+            </button>
           </div>
         </div>
 
         {loading ? (
           <Spinner />
         ) : view === 'calendar' ? (
-          <div className="p-3 sm:p-4">
-            <div className="grid grid-cols-7 gap-1 text-center text-xs font-medium text-slate-500">
+          <div className="lp-card-pad">
+            <div className="cal">
               {WEEKDAYS.map((day) => (
-                <div key={day} className="py-2">
+                <div key={day} className="wd">
                   {day}
                 </div>
               ))}
-            </div>
-
-            <div className="grid grid-cols-7 gap-1">
-              {cells.map((date, index) => {
-                if (!date) {
-                  return <div key={`empty-${index}`} className="min-h-[72px] rounded-lg bg-slate-50/60" />
-                }
+              {cells.map(({ date, out }) => {
                 const key = dateKey(date)
                 const events = eventsByDay.get(key) || []
                 const isToday = key === dateKey(today)
-                const isSelected = key === selectedKey
                 return (
                   <button
-                    key={key}
+                    key={`${key}-${out}`}
                     type="button"
-                    onClick={() => setSelectedKey(key)}
+                    onClick={() => pickDay(date, out)}
                     className={classNames(
-                      'min-h-[72px] rounded-lg border p-1.5 text-left transition sm:min-h-[92px] sm:p-2',
-                      isSelected
-                        ? 'border-brand-600 bg-brand-50 ring-2 ring-brand-200'
-                        : 'border-slate-200 bg-white hover:border-brand-300 hover:bg-brand-50/40',
+                      'calcell',
+                      out && 'out',
+                      isToday && 'today',
+                      key === selectedKey && 'sel',
                     )}
                   >
-                    <div className="flex items-center justify-between">
-                      <span
-                        className={classNames(
-                          'flex h-6 w-6 items-center justify-center rounded-full text-xs font-semibold',
-                          isToday ? 'bg-brand-700 text-white' : 'text-slate-600',
-                        )}
+                    <span className="d">{date.getDate()}</span>
+                    {events.slice(0, 2).map((event) => (
+                      <div
+                        key={event.id}
+                        className={classNames('ev', EVENT_TONE[event.status] || 'ev-info')}
                       >
-                        {date.getDate()}
-                      </span>
-                      {events.length > 0 ? (
-                        <span className="rounded-full bg-brand-100 px-1.5 py-0.5 text-[10px] font-medium text-brand-800">
-                          {events.length}
-                        </span>
-                      ) : null}
-                    </div>
-                    <div className="mt-1 hidden space-y-1 sm:block">
-                      {events.slice(0, 2).map((event) => (
-                        <div
-                          key={event.id}
-                          className={classNames(
-                            'truncate rounded px-1 py-0.5 text-[10px]',
-                            event.status === 'approved'
-                              ? 'bg-emerald-100 text-emerald-700'
-                              : 'bg-amber-100 text-amber-700',
-                          )}
-                        >
-                          {carById.get(event.assigned_car_id)?.license_plate || event.external_car_info || 'ยังไม่จัดสรรรถ'}
-                        </div>
-                      ))}
-                      {events.length > 2 ? (
-                        <p className="text-[10px] text-slate-400">+{events.length - 2} รายการ</p>
-                      ) : null}
-                    </div>
-                    <div className="mt-1 flex gap-0.5 sm:hidden">
-                      {events.slice(0, 3).map((event) => (
-                        <span
-                          key={event.id}
-                          className={classNames(
-                            'h-1.5 w-1.5 rounded-full',
-                            event.status === 'approved' ? 'bg-emerald-500' : 'bg-amber-500',
-                          )}
-                        />
-                      ))}
-                    </div>
+                        {formatTime(event.start_datetime)} {event.destination}
+                      </div>
+                    ))}
+                    {events.length > 2 ? <div className="ev ev-mute">+{events.length - 2} รายการ</div> : null}
                   </button>
                 )
               })}
             </div>
+            <div className="legend mt16">
+              <span>
+                <i className="legend-dot" style={{ background: '#047857' }} /> อนุมัติแล้ว
+              </span>
+              <span>
+                <i className="legend-dot" style={{ background: '#d97706' }} /> รอลงนาม
+              </span>
+              <span>
+                <i className="legend-dot" style={{ background: '#0284c7' }} /> รับคำขอแล้ว / ยังไม่จัดสรร
+              </span>
+              <span>
+                <i className="legend-dot" style={{ background: '#94a3b8' }} /> ยกเลิก
+              </span>
+            </div>
           </div>
         ) : (
-          <div className="p-3 sm:p-4">
+          <div className="lp-card-pad">
             {upcomingGroups.length === 0 ? (
               <EmptyState
                 title="ยังไม่มีคิวเดินทางนับจากวันนี้"
@@ -424,17 +312,13 @@ export function PublicCalendar() {
                   return (
                     <div key={groupKey}>
                       <div className="mb-2 flex items-center gap-2">
-                        <p className="text-sm font-bold text-slate-800">
+                        <p className="text-sm font-bold text-[#123a6b]">
                           วัน{weekdayFull}ที่ {formatDate(`${groupKey}T12:00:00+07:00`, false)}
                         </p>
                         {isTodayGroup ? (
-                          <span className="rounded-full bg-brand-700 px-2 py-0.5 text-[10px] font-bold text-white">
-                            วันนี้
-                          </span>
+                          <span className="lp-badge b-navy">วันนี้</span>
                         ) : isTomorrowGroup ? (
-                          <span className="rounded-full bg-brand-100 px-2 py-0.5 text-[10px] font-bold text-brand-700">
-                            พรุ่งนี้
-                          </span>
+                          <span className="lp-badge b-info">พรุ่งนี้</span>
                         ) : null}
                       </div>
                       <div className="space-y-2.5">
@@ -446,36 +330,37 @@ export function PublicCalendar() {
                           return (
                             <div
                               key={event.id}
-                              className="rounded-xl border border-slate-200 border-l-4 bg-white p-3.5 shadow-sm"
+                              className="rounded-xl border border-[#dce7f2] border-l-4 bg-white p-3.5"
                               style={{
-                                borderLeftColor: event.status === 'approved' ? '#059669' : '#D97706',
+                                borderLeftColor:
+                                  event.status === 'approved'
+                                    ? '#047857'
+                                    : event.status === 'tentative'
+                                      ? '#d97706'
+                                      : '#0284c7',
                               }}
                             >
                               <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span className="rounded-lg bg-brand-50 px-2.5 py-1 text-xs font-semibold text-brand-800">
-                                  ⏰ {formatTime(event.start_datetime)} - {formatTime(event.end_datetime)} น.
+                                <span className="rounded-lg bg-[#eef5fb] px-2.5 py-1 text-xs font-semibold text-[#123a6b]">
+                                  {formatTime(event.start_datetime)}–{formatTime(event.end_datetime)} น.
                                 </span>
                                 <StatusBadgeInline status={event.status} />
                               </div>
-                              <h4 className="mt-2.5 text-sm font-bold leading-snug text-slate-900">
-                                📍 {event.destination}
+                              <h4 className="mt-2 text-sm font-bold leading-snug text-[#0f2540]">
+                                {event.destination}
                               </h4>
-                              <p className="mt-0.5 text-xs font-medium text-slate-500">
+                              <p className="mt-0.5 text-xs text-[#5b7290]">
                                 {event.destination_province || 'กรุงเทพมหานคร'}
                                 {isContinuing
-                                  ? ` · ⏱️ ต่อเนื่องตั้งแต่ ${formatDate(`${startKey}T12:00:00+07:00`, false)}`
+                                  ? ` · ต่อเนื่องตั้งแต่ ${formatDate(`${startKey}T12:00:00+07:00`, false)}`
                                   : ''}
                               </p>
-                              <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-dashed border-slate-200 pt-2.5 text-xs font-semibold text-slate-700">
-                                <span className="text-base">{carIcon(car?.car_type)}</span>
+                              <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-dashed border-[#e9f0f8] pt-2 text-xs font-semibold text-[#33506f]">
+                                <span>{carIcon(car?.car_type)}</span>
                                 {car
                                   ? `${carTypeDisplay(car.car_type)} · ${car.license_plate}`
-                                  : event.external_car_info || 'ยังไม่ระบุรถ'}
-                                {driverName ? (
-                                  <span className="inline-flex items-center gap-1 rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700">
-                                    🧑‍✈️ {driverName}
-                                  </span>
-                                ) : null}
+                                  : event.external_car_info || 'ยังไม่จัดสรรรถ'}
+                                {driverName ? <span>· 🧑‍✈️ {driverName}</span> : null}
                               </div>
                             </div>
                           )
@@ -484,7 +369,7 @@ export function PublicCalendar() {
                     </div>
                   )
                 })}
-                <p className="pt-1 text-center text-[11px] text-slate-400">
+                <p className="pt-1 text-center text-[11px] text-[#5b7290]">
                   ตารางนี้แสดงเฉพาะช่วงเวลาและสถานที่ เพื่อคุ้มครองข้อมูลผู้ขอ
                 </p>
               </div>
@@ -494,87 +379,111 @@ export function PublicCalendar() {
       </Card>
 
       {view === 'calendar' ? (
-      <Card className="p-4 sm:p-6">
-        <SectionTitle
-          title={`รายการใช้รถวันที่ ${formatDate(`${selectedKey}T12:00:00+07:00`, false)}`}
-          subtitle={`แสดงเฉพาะรายการที่อนุมัติแล้วและรอ ผอ.เขต (ทั้งหมด ${selectedEvents.length} รายการ)`}
-        />
-        {selectedEvents.length === 0 ? (
-          <EmptyState
-            title="ไม่มีคิวเดินทางในวันนี้"
-            description="รถทุกคันว่าง — ยื่นคำขอใช้รถได้ตามขั้นตอน"
-          />
-        ) : (
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {selectedEvents.map((event) => {
-              const car = carById.get(event.assigned_car_id)
-              const driverName = driverById.get(event.assigned_driver_id)?.full_name || ''
-
-              return (
-                <div
-                  key={event.id}
-                  className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition hover:border-brand-300 hover:shadow-md"
-                >
-                  <div className="space-y-3">
-                    {/* ส่วนหัว Card: เวลา และ สถานะ */}
-                    <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                      <span className="inline-flex items-center gap-1.5 rounded-lg bg-brand-50 px-2.5 py-1 text-xs font-semibold text-brand-800">
-                        ⏰ {formatTime(event.start_datetime)} - {formatTime(event.end_datetime)} น.
-                      </span>
-                      <StatusBadgeInline status={event.status} />
-                    </div>
-
-                    {/* ปลายทาง และ จังหวัด */}
-                    <div>
-                      <h4 className="text-base font-bold text-slate-900 leading-snug">
-                        📍 {event.destination}
-                      </h4>
-                      <p className="mt-0.5 text-xs text-slate-500 font-medium">
-                        {event.destination_province || 'กรุงเทพมหานคร'}
-                      </p>
-                    </div>
-
-                    <div className="space-y-1.5 text-xs text-slate-600">
-                      <div className="flex items-start gap-2 pt-1 border-t border-slate-100">
-                        <span className="w-5 text-center text-slate-400">🚐</span>
-                        <div className="flex-1">
-                          <span className="font-semibold text-slate-800">
-                            {car ? `${car.license_plate} (${carTypeDisplay(car.car_type)})` : event.external_car_info || 'ยังไม่ระบุรถ'}
-                          </span>
-                        </div>
-                      </div>
-                      {driverName ? (
-                        <div className="flex items-start gap-2">
-                          <span className="w-5 text-center text-slate-400">🧑‍✈️</span>
-                          <div className="flex-1">
-                            <span className="font-semibold text-slate-800">{driverName}</span>
-                            <span className="ml-1 text-slate-400">(คนขับ)</span>
-                          </div>
-                        </div>
-                      ) : null}
-                    </div>
-                  </div>
-
-                  <div className="mt-4 border-t border-slate-100 pt-3 text-[11px] text-slate-400">
-                    ตารางนี้แสดงเฉพาะช่วงเวลาและสถานที่ เพื่อคุ้มครองข้อมูลผู้ขอ
-                  </div>
-                </div>
-              )
-            })}
+        <Card className="mt16 overflow-hidden">
+          <div className="lp-cardhead">
+            <h3>รายการวันที่ {formatDate(`${selectedKey}T12:00:00+07:00`, false)}</h3>
+            <div className="right">
+              {selectedEvents.length === 0 ? (
+                <span className="lp-badge b-mute">ไม่มีรายการ</span>
+              ) : (
+                <>
+                  <span className="lp-badge b-ok">
+                    อนุมัติแล้ว {selectedEvents.filter((item) => item.status === 'approved').length}
+                  </span>
+                  <span className="lp-badge b-warn">
+                    รอลงนาม {selectedEvents.filter((item) => item.status === 'tentative').length}
+                  </span>
+                  <span className="lp-badge b-info">
+                    รับคำขอแล้ว {selectedEvents.filter((item) => item.status === 'pending').length}
+                  </span>
+                </>
+              )}
+            </div>
           </div>
-        )}
-      </Card>
+          {selectedEvents.length === 0 ? (
+            <div className="p-4">
+              <EmptyState
+                title="ไม่มีคิวเดินทางในวันนี้"
+                description="รถทุกคันว่าง — ยื่นคำขอใช้รถได้ตามขั้นตอน"
+              />
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="lp-table min-w-[980px]">
+                <thead>
+                  <tr>
+                    <th>เวลา</th>
+                    <th>ปลายทาง / วัตถุประสงค์</th>
+                    <th>ผู้ยื่น / หน่วยงาน</th>
+                    <th>ผู้ประสานงาน</th>
+                    <th>รถ / ทะเบียน</th>
+                    <th>คนขับ</th>
+                    <th>สถานะ</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {selectedEvents.map((event) => {
+                    const car = carById.get(event.assigned_car_id)
+                    const driverName = driverById.get(event.assigned_driver_id)?.full_name || ''
+                    const allocated = Boolean(
+                      event.assigned_car_id || event.external_car_info || event.assigned_driver_id,
+                    )
+                    return (
+                      <tr key={event.id}>
+                        <td className="nowrap font-bold" style={{ color: 'var(--navy)' }}>
+                          {formatTime(event.start_datetime)}–{formatTime(event.end_datetime)}
+                        </td>
+                        <td>
+                          {event.destination}
+                          <br />
+                          <span className="small muted">{event.purpose || event.destination_province || '-'}</span>
+                        </td>
+                        <td>
+                          {event.requester_name || '-'}
+                          <br />
+                          <span className="small muted">{event.requester_department || '-'}</span>
+                        </td>
+                        <td>
+                          {event.passenger_name || '-'}
+                          <br />
+                          <span className="small muted">{event.passenger_phone || '-'}</span>
+                        </td>
+                        <td>
+                          {car ? (
+                            <>
+                              {carTypeDisplay(car.car_type)}
+                              <br />
+                              <b>{car.license_plate}</b>
+                            </>
+                          ) : (
+                            <span className="muted">{event.external_car_info || 'ยังไม่จัดสรร'}</span>
+                          )}
+                        </td>
+                        <td>{driverName || event.external_driver_name || <span className="muted">ยังไม่จัดสรร</span>}</td>
+                        <td className="nowrap">
+                          <StatusBadgeInline status={event.status} />
+                          <br />
+                          <span className={`lp-badge mt8 ${allocated ? 'b-teal' : 'b-mute'}`}>
+                            {allocated ? 'จัดสรรแล้ว' : 'ยังไม่จัดสรร'}
+                          </span>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <p className="border-t border-[#dce7f2] px-4 py-2.5 text-[11.5px] text-[#5b7290]">
+            ตารางนี้แสดงเฉพาะช่วงเวลาและสถานที่ เพื่อคุ้มครองข้อมูลผู้ขอ
+          </p>
+        </Card>
       ) : null}
-
     </div>
   )
 }
 
 function StatusBadgeInline({ status }) {
   const item = STATUS[status] || STATUS.pending
-  return (
-    <span className={`rounded-full border px-2.5 py-1 text-xs font-medium ${item.className}`}>
-      {item.label}
-    </span>
-  )
+  return <span className={classNames('lp-badge', item.className)}>{item.label}</span>
 }
