@@ -22,11 +22,22 @@ export function AuthProvider({ children }) {
         return
       }
 
-      const { data, error } = await supabase
+      let { data, error } = await supabase
         .from('user_profiles')
         .select('id, full_name, position, department, role, approval_status, status')
         .eq('auth_user_id', authSession.user.id)
         .maybeSingle()
+
+      // กันระบบล็อกอินล่มทั้งระบบ: ถ้าฐานข้อมูลยังไม่มีคอลัมน์ status ให้อ่านเฉพาะฟิลด์หลัก
+      if (error?.code === '42703') {
+        const fallback = await supabase
+          .from('user_profiles')
+          .select('id, full_name, position, department, role, approval_status')
+          .eq('auth_user_id', authSession.user.id)
+          .maybeSingle()
+        data = fallback.data
+        error = fallback.error
+      }
 
       if (!active) return
       if (error) {
