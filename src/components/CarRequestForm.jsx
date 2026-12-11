@@ -326,21 +326,11 @@ export function CarRequestForm({ onSubmitted, editRequest = null, onCancelEdit }
     setWasEdit(true)
     setSubmitted({ ...data, ...patch })
 
-    const notification = await notifyLine({
-      type: 'status',
-      request: data,
-      statusLabel: 'แก้ไขคำขอแล้ว (รออนุมัติ)',
+    // 🔕 การแก้ไขไม่ส่งข้อความ LINE ทุกครั้ง เพื่อประหยัดโควตาข้อความ
+    setLineNotification({
+      ok: true,
+      message: 'บันทึกการแก้ไขแล้ว ระบบไม่ส่งแจ้งเตือน LINE สำหรับการแก้ไข',
     })
-    setLineNotification(
-      notification?.ok
-        ? { ok: true, message: 'บันทึกการแก้ไขแล้ว และแจ้งผู้ขอและผู้ดูแลทาง LINE แล้ว' }
-        : {
-            ok: false,
-            message: `บันทึกการแก้ไขแล้ว แต่ส่ง LINE ไม่สำเร็จ: ${
-              notification?.reason || 'ตรวจการตั้งค่า LINE และการเชื่อมบัญชี'
-            }`,
-          },
-    )
   }
 
   const submit = async (event) => {

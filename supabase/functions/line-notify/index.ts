@@ -50,11 +50,35 @@ function approverLabel(request: CarRequestPayload) {
   return request.approval_type === 'district_director' ? 'ผู้อำนวยการเขต' : 'หัวหน้าฝ่ายการศึกษา'
 }
 
-/** ปุ่มเปิดเว็บแอปในข้อความแจ้ง Admin (ต้องตั้งค่า env LINE_WEB_APP_URL เมื่อไม่ตั้งจะไม่แสดงปุ่ม) */
+/** ที่อยู่เว็บไซต์สำรอง ใช้เมื่อไม่ได้ตั้งค่า env LINE_WEB_APP_URL */
+const DEFAULT_WEB_APP_URL = 'https://dekaedulp2569-cell.github.io/ladprao-educar/'
+
+/**
+ * ปุ่มเปิดเว็บแอป — ใส่ในข้อความ LINE ทุกประเภท
+ * ใช้ env LINE_WEB_APP_URL ถ้าตั้งไว้ ไม่ตั้งจะใช้เว็บไซต์สำรอง
+ */
 function webAppButton(label: string) {
-  const base = Deno.env.get('LINE_WEB_APP_URL')?.trim().replace(/\/+$/, '')
-  if (!base) return null
-  return { label, uri: base }
+  const base = (Deno.env.get('LINE_WEB_APP_URL')?.trim() || DEFAULT_WEB_APP_URL).replace(/\/+$/, '')
+  return { label, uri: `${base}/` }
+}
+
+/** แถบปุ่มท้ายการ์ด Flex (1 ปุ่ม เปิดเว็บแอป) */
+function buttonFooter(button: { label: string; uri: string } | null | undefined, color: string) {
+  if (!button) return undefined
+  return {
+    type: 'box',
+    layout: 'vertical',
+    paddingAll: '10px',
+    paddingTop: '0px',
+    contents: [
+      {
+        type: 'button',
+        action: { type: 'uri', label: button.label, uri: button.uri },
+        style: 'primary',
+        color,
+      },
+    ],
+  }
 }
 
 // ------------------------------------------------------------
@@ -223,22 +247,7 @@ function statusFlex(
     }),
   )
 
-  const footer = opts?.button
-    ? {
-        type: 'box',
-        layout: 'vertical',
-        paddingAll: '10px',
-        paddingTop: '0px',
-        contents: [
-          {
-            type: 'button',
-            action: { type: 'uri', label: opts.button.label, uri: opts.button.uri },
-            style: 'primary',
-            color: statusColorHex,
-          },
-        ],
-      }
-    : undefined
+  const footer = buttonFooter(opts?.button, statusColorHex)
 
   return {
     type: 'bubble',
@@ -273,7 +282,7 @@ function driverFlex(
   carLabel: string,
   driverName: string,
   approved = true,
-  opts?: { changes?: string[]; updateNote?: string },
+  opts?: { changes?: string[]; updateNote?: string; button?: { label: string; uri: string } | null },
 ) {
   const statusText = `${statusEmoji(request.status)} ${
     STATUS_LABEL[String(request.status || '')] || 'อัปเดตสถานะ'
@@ -359,6 +368,9 @@ function driverFlex(
         theme.statusRow,
       ],
     },
+    ...(buttonFooter(opts?.button, theme.headerColor)
+      ? { footer: buttonFooter(opts?.button, theme.headerColor) }
+      : {}),
   }
 }
 
@@ -504,7 +516,11 @@ Deno.serve(async (req) => {
         carLabel,
         driver ? (driver.nickname ? `${driver.nickname} - ${driver.full_name}` : driver.full_name) : request.external_driver_name || 'พนักงานขับรถ',
         isApproved,
-        { changes: payload.changes, updateNote: payload.updateNote },
+        {
+          changes: payload.changes,
+          updateNote: payload.updateNote,
+          button: webAppButton('เปิดแอป • ดูรายละเอียดงาน'),
+        },
       ),
       {
         request_id: request.id,
@@ -587,7 +603,11 @@ Deno.serve(async (req) => {
       request as CarRequestPayload,
       `${STATUS_LABEL[String(request.status || '')] || 'อัปเดตสถานะ'} • แจ้งซ้ำ`,
       assignment,
-      { changes: payload.changes, updateNote: payload.updateNote },
+      {
+        changes: payload.changes,
+        updateNote: payload.updateNote,
+        button: webAppButton('เปิดแอป • ดูรายละเอียดคำขอ'),
+      },
     )
     const notifications = await Promise.all(
       [...targets].map(async ([recipient, target]) => ({
@@ -652,6 +672,7 @@ Deno.serve(async (req) => {
       },
       {
         banner: { text: 'คำขอนี้ถูกยกเลิกแล้ว — โปรดเว้นคิวรถ/คนขับที่จัดไว้' },
+        button: webAppButton('เปิดแอป • ดูรายละเอียดคำขอ'),
       },
     )
     const targets = new Map<string, string>()
@@ -748,7 +769,10 @@ Deno.serve(async (req) => {
           recipient,
           target === 'ผู้ขอ' ? 'รับคำขอใช้รถเรียบร้อยแล้ว' : 'มีรายการขอใช้รถราชการใหม่',
           statusFlex(requestData, statusLabel, undefined, {
-            button: target === 'แอดมิน' ? adminButton : null,
+            button:
+              target === 'แอดมิน'
+                ? adminButton
+                : webAppButton('เปิดแอป • ดูคำขอของฉัน'),
           }),
         ),
       })),
@@ -810,10 +834,15 @@ Deno.serve(async (req) => {
 
   const isApproved = request.status === 'approved'
   // 🟢 อนุมัติ: การ์ดกลุ่มเน้นประกาศภาพรวม / การ์ดผู้ขอเน้นแจ้งผล + มาที่จุดรับก่อนเวลา
-  const groupCard = statusFlex(requestData, statusLabel, assignment)
-  const requesterCard = statusFlex(requestData, statusLabel, assignment, isApproved ? {
-    note: '🚶 ผู้เดินทางโปรดมายังจุดรับก่อนเวลาออกรถ 10 นาที',
-  } : undefined)
+  const groupCard = statusFlex(requestData, statusLabel, assignment, {
+    button: webAppButton('เปิดแอป • ดูรายละเอียดคำขอ'),
+  })
+  const requesterCard = statusFlex(requestData, statusLabel, assignment, {
+    ...(isApproved
+      ? { note: '🚶 ผู้เดินทางโปรดมายังจุดรับก่อนเวลาออกรถ 10 นาที' }
+      : {}),
+    button: webAppButton('เปิดแอป • ดูรายละเอียดคำขอ'),
+  })
 
   const notifications = await Promise.all(
     [...targets].map(async ([recipient, target]) => ({

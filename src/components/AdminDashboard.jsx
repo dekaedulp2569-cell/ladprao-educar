@@ -119,7 +119,6 @@ export function AdminDashboard({ onNewRequest }) {
   const [selected, setSelected] = useState(null)
   const [printRequest, setPrintRequest] = useState(null)
   const [editingRequest, setEditingRequest] = useState(null)
-  const [lineNotifyBusyId, setLineNotifyBusyId] = useState(null)
   const [busy, setBusy] = useState(false)
   const [summaryBusy, setSummaryBusy] = useState(false)
   const [sortBy, setSortBy] = useState('travel')
@@ -276,32 +275,6 @@ export function AdminDashboard({ onNewRequest }) {
     return { result: 'error', detail }
   }
 
-  const notifyRequestParties = async (request, successMessage = 'ส่งข้อความ LINE ให้ผู้เกี่ยวข้องแล้ว') => {
-    setError('')
-    setNotice('')
-    setLineNotifyBusyId(request.id)
-    const result = await notifyLine({ type: 'request_reminder', request: { id: request.id } })
-    setLineNotifyBusyId(null)
-
-    if (!result?.ok) {
-      setError(
-        `แจ้งเตือน LINE: ${
-          result?.reason || 'ยังไม่ได้เชื่อมต่อ LINE'
-        }`,
-      )
-      return false
-    }
-
-    if (result?.missingRecipients?.length > 0) {
-      setNotice(
-        `${successMessage} (หมายเหตุ: มีผู้ที่ยังไม่ได้รับ: ${result.missingRecipients.join(' · ')})`,
-      )
-    } else {
-      setNotice(successMessage)
-    }
-    return true
-  }
-
   const saveEditedRequest = async (request, values) => {
     if (!isAdmin || request.status === 'cancelled') {
       setError('เฉพาะ Admin สามารถแก้ไขคำขอที่ยังไม่ถูกยกเลิกได้')
@@ -331,13 +304,9 @@ export function AdminDashboard({ onNewRequest }) {
     if (!saved) return
 
     setEditingRequest(null)
-    const notified = await notifyRequestParties(
-      request,
-      'บันทึกการแก้ไขแล้ว และส่งข้อมูลล่าสุดให้ผู้ขอ คนขับ และกลุ่มฝ่ายทาง LINE แล้ว',
-    )
-    if (!notified) {
-      setError((message) => `บันทึกการแก้ไขแล้ว แต่ ${message}`)
-    }
+    // 🔕 การแก้ไขไม่ส่งข้อความ LINE ทุกครั้ง เพื่อประหยัดโควตาข้อความ
+    setError('')
+    setNotice('บันทึกการแก้ไขแล้ว ระบบไม่ส่งแจ้งเตือน LINE สำหรับการแก้ไข')
   }
 
   const approve = async (request) => {
