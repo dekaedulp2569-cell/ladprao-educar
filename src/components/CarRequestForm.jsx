@@ -12,8 +12,11 @@ import {
   includesWeekend,
   isOutOfBkk,
   isOutOfHours,
+  analyzeTripDays,
   dateKey,
   THAI_MONTHS_LONG,
+  THAI_MONTHS_SHORT,
+  THAI_WEEKDAYS_SHORT,
   toISO,
 } from '../lib/helpers'
 import { Alert, Card } from './ui'
@@ -77,6 +80,8 @@ export function CarRequestForm({ onSubmitted }) {
   // 🚦 ผลการตรวจสดช่วงเวลาที่กรอก: null = ยังไม่ตรวจ, [] = ว่าง, [...งาน] = มีงานล็อกคิวทับกัน
   const [timeConflicts, setTimeConflicts] = useState(null)
   const [calendarCars, setCalendarCars] = useState([])
+  // 🗓️ วันหยุดราชการจากตาราง holidays: Map<yyyy-mm-dd, ชื่อวันหยุด>
+  const [holidayMap, setHolidayMap] = useState(new Map())
 
   const update = (field, value) => {
     setForm((current) => ({ ...current, [field]: value }))
@@ -128,14 +133,44 @@ export function CarRequestForm({ onSubmitted }) {
   const sameDay =
     Boolean(form.start_date) && form.start_date === form.end_date
 
+  // วิเคราะห์วันเดินทางแต่ละวัน (วันหยุด / นอกเวลาราชการ / ทั้งสองอย่าง)
+  const tripDays = useMemo(
+    () => analyzeTripDays(startLocal, endLocal, holidayMap),
+    [startLocal, endLocal, holidayMap],
+  )
+  const tripOutOfHours = tripDays.some((day) => day.outOfHours)
+  const tripHoliday = tripDays.some((day) => day.isHoliday)
+  const inOfficeHours = Boolean(startLocal && endLocal) && !tripOutOfHours
+  const isHolidayRequest = Boolean(form.is_public_holiday) || tripHoliday
+
   const special = useMemo(
     () =>
       isOutOfHours(startLocal, endLocal) ||
       isOutOfBkk(form.destination_province) ||
       includesWeekend(startLocal, endLocal) ||
-      form.is_public_holiday,
-    [startLocal, endLocal, form.destination_province, form.is_public_holiday],
+      isHolidayRequest,
+    [startLocal, endLocal, form.destination_province, isHolidayRequest],
   )
+
+  // โหลดวันหยุดราชการจากตาราง holidays (Admin เป็นผู้กรอก)
+  useEffect(() => {
+    let cancelled = false
+    supabase
+      .from('holidays')
+      .select('holiday_date, name, is_active')
+      .then(({ data }) => {
+        if (cancelled) return
+        const next = new Map()
+        for (const row of data || []) {
+          if (row.is_active === false) continue
+          next.set(row.holiday_date, row.name || 'วันหยุดราชการ')
+        }
+        setHolidayMap(next)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   // โหลดรถในระบบหนึ่งครั้งเพื่อแสดงทะเบียนของงานที่ล็อกคิวแล้ว
   useEffect(() => {
@@ -228,7 +263,7 @@ export function CarRequestForm({ onSubmitted }) {
       is_out_of_hours: isOutOfHours(startLocal, endLocal),
       is_out_of_bkk: isOutOfBkk(form.destination_province),
       is_weekend: includesWeekend(startLocal, endLocal),
-      is_public_holiday: Boolean(form.is_public_holiday),
+      is_public_holiday: isHolidayRequest,
       approval_type: special ? 'district_director' : 'head_of_dept',
       status: special ? 'tentative' : 'pending',
       director_approval_status: special ? 'pending' : 'not_required',
@@ -713,9 +748,35 @@ export function CarRequestForm({ onSubmitted }) {
           <div className="lp-card">
             <div className="lp-cardhead"><h3>ผู้มีอำนาจพิจารณา (ระบบประเมินให้)</h3></div>
             <div className="lp-card-pad">
+              {tripDays.length ? (
+                <div style={{ marginBottom: 12 }}>
+                  <p className="cardt" style={{ marginBottom: 6 }}>ตรวจรายวัน</p>
+                  {tripDays.map((day) => {
+                    const labels = []
+                    if (day.isHoliday) {
+                      labels.push(`วันหยุด: ${day.holidayName}`)
+                    }
+                    if (day.isWeekend) labels.push('เสาร์-อาทิตย์ (นอกเวลาราชการ)')
+                    if (day.outsideTime) labels.push('นอกเวลา 08:00–16:00 น.')
+                    if (!labels.length) labels.push('ในเวลาราชการ')
+                    return (
+                      <div key={day.key} className="kv">
+                        <span className="k">
+                          {THAI_WEEKDAYS_SHORT[day.date.getDay()]} {day.date.getDate()}{' '}
+                          {THAI_MONTHS_SHORT[day.date.getMonth()]} {day.date.getFullYear() + 543}
+                        </span>
+                        <span className={`v${day.outOfHours || day.isHoliday ? ' b' : ''}`}>
+                          {labels.join(' · ')}
+                        </span>
+                      </div>
+                    )
+                  })}
+                  <div className="divider" />
+                </div>
+              ) : null}
               <div className="check">
-                <span className={`mark${!isOutOfHours(startLocal, endLocal) && startLocal ? '' : ' no'}`}>
-                  {!isOutOfHours(startLocal, endLocal) && startLocal ? '✓' : '–'}
+                <span className={`mark${inOfficeHours ? '' : ' no'}`}>
+                  {inOfficeHours ? '✓' : '–'}
                 </span>
                 <span>เดินทางในเวลาราชการ 08:00–16:00 น.</span>
               </div>
@@ -726,8 +787,8 @@ export function CarRequestForm({ onSubmitted }) {
                 <span>ปลายทางอยู่ในกรุงเทพมหานคร</span>
               </div>
               <div className="check mt8">
-                <span className={`mark${form.is_public_holiday ? ' no' : ''}`}>
-                  {form.is_public_holiday ? '–' : '✓'}
+                <span className={`mark${isHolidayRequest ? ' no' : ''}`}>
+                  {isHolidayRequest ? '–' : '✓'}
                 </span>
                 <span>ไม่ใช่วันหยุดราชการ / วันหยุดนักขัตฤกษ์</span>
               </div>

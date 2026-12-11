@@ -208,6 +208,61 @@ export function includesWeekend(startLocal, endLocal) {
   return false
 }
 
+export const THAI_WEEKDAYS_SHORT = ['อา.', 'จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.']
+
+/**
+ * วิเคราะห์วันเดินทางทีละวัน เพื่อแสดงว่าแต่ละวันเป็นวันหยุด นอกเวลาราชการ หรือทั้งสองอย่าง
+ * - เสาร์/อาทิตย์ นับเป็นนอกเวลาราชการเสมอ
+ * - วันกลางช่วง (เดินทางข้ามวัน) นับเป็นนอกเวลาราชการทั้งวัน
+ * - holidayMap: Map ของ yyyy-mm-dd -> ชื่อวันหยุด (จากตาราง holidays)
+ */
+export function analyzeTripDays(startLocal, endLocal, holidayMap = new Map()) {
+  if (!startLocal || !endLocal) return []
+  const start = new Date(startLocal)
+  const end = new Date(endLocal)
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) return []
+
+  const startKey = dateKey(start)
+  const endKey = dateKey(end)
+  const cursor = new Date(start.getFullYear(), start.getMonth(), start.getDate())
+  const last = new Date(end.getFullYear(), end.getMonth(), end.getDate())
+  const days = []
+
+  while (cursor <= last) {
+    const key = dateKey(cursor)
+    const dow = cursor.getDay()
+    const isWeekend = dow === 0 || dow === 6
+    const holidayName = holidayMap.get(key) || ''
+    const isHoliday = Boolean(holidayName)
+
+    let outsideTime = false
+    if (key === startKey) {
+      outsideTime = start.getHours() * 60 + start.getMinutes() < 8 * 60
+    }
+    if (key === endKey) {
+      outsideTime = outsideTime || end.getHours() * 60 + end.getMinutes() > 16 * 60
+    }
+    if (key !== startKey && key !== endKey) {
+      outsideTime = true
+    }
+
+    const outOfHours = isWeekend || outsideTime
+    days.push({
+      key,
+      date: new Date(cursor),
+      isWeekend,
+      isHoliday,
+      holidayName,
+      outsideTime,
+      outOfHours,
+      both: isHoliday && outOfHours,
+    })
+    cursor.setDate(cursor.getDate() + 1)
+  }
+
+  return days
+}
+
 export const THAI_MONTHS_SHORT = [
   'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.',
   'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.',

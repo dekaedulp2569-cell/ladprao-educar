@@ -10,8 +10,7 @@ import {
   THAI_MONTHS_LONG,
   carTypeDisplay,
 } from '../lib/helpers'
-import { Card, EmptyState, Spinner, StatusBadge } from './ui'
-import { openForm3PrintWindow } from '../lib/printForm3'
+import { Card, EmptyState, Modal, Spinner, StatusBadge } from './ui'
 
 const WEEKDAYS_SHORT = ['อา', 'จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส']
 const WEEKDAYS_FULL = ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์']
@@ -29,6 +28,8 @@ export function Dashboard({ onRequest, onCalendar, onAdmin, canManage }) {
   const [cars, setCars] = useState([])
   const [drivers, setDrivers] = useState([])
   const [loading, setLoading] = useState(true)
+  // 🔍 รายละเอียดคิวรถที่เลือกแสดงเป็น Popup
+  const [selected, setSelected] = useState(null)
 
   useEffect(() => {
     let active = true
@@ -251,12 +252,10 @@ export function Dashboard({ onRequest, onCalendar, onAdmin, canManage }) {
                             )}
                             <button
                               type="button"
-                              onClick={() =>
-                                openForm3PrintWindow(item, car, driverById.get(item.assigned_driver_id))
-                              }
+                              onClick={() => setSelected(item)}
                               className="lp-btn lp-btn-soft lp-btn-sm"
                             >
-                              พิมพ์ แบบ 3
+                              ดูรายละเอียด
                             </button>
                           </div>
                         </div>
@@ -336,6 +335,112 @@ export function Dashboard({ onRequest, onCalendar, onAdmin, canManage }) {
           </>
         )}
       </div>
+
+      <Modal
+        open={Boolean(selected)}
+        onClose={() => setSelected(null)}
+        title="รายละเอียดคิวรถ"
+        size="md"
+        footer={
+          <button
+            type="button"
+            onClick={() => setSelected(null)}
+            className="lp-btn lp-btn-soft w-full"
+            style={{ justifyContent: 'center' }}
+          >
+            ปิด
+          </button>
+        }
+      >
+        {selected ? (
+          <div className="stack">
+            <div className="lp-alert lp-alert-navy">
+              <div className="kv">
+                <span className="k">รหัสคำขอ</span>
+                <span className="v mono b">{selected.request_code || selected.doc_number || '-'}</span>
+              </div>
+              <div className="kv">
+                <span className="k">สถานะ</span>
+                <span className="v"><StatusBadge status={selected.status} /></span>
+              </div>
+              {selected.doc_number ? (
+                <div className="kv">
+                  <span className="k">หนังสือราชการ</span>
+                  <span className="v">{selected.doc_number}</span>
+                </div>
+              ) : null}
+            </div>
+
+            <div className="lp-alert lp-alert-navy">
+              <div className="kv">
+                <span className="k">เริ่มเดินทาง</span>
+                <span className="v b">{formatDate(selected.start_datetime, true)}</span>
+              </div>
+              <div className="kv">
+                <span className="k">สิ้นสุด</span>
+                <span className="v b">{formatDate(selected.end_datetime, true)}</span>
+              </div>
+              <div className="kv">
+                <span className="k">ปลายทาง</span>
+                <span className="v">
+                  {selected.destination || '-'}
+                  {selected.destination_province ? ` (${selected.destination_province})` : ''}
+                </span>
+              </div>
+              {selected.pickup_location ? (
+                <div className="kv">
+                  <span className="k">จุดนัดรับ</span>
+                  <span className="v">{selected.pickup_location}</span>
+                </div>
+              ) : null}
+            </div>
+
+            <div className="lp-alert lp-alert-navy">
+              <div className="kv">
+                <span className="k">ผู้ขอ</span>
+                <span className="v">{selected.requester_name || '-'}</span>
+              </div>
+              {selected.requester_department ? (
+                <div className="kv">
+                  <span className="k">หน่วยงาน</span>
+                  <span className="v">{selected.requester_department}</span>
+                </div>
+              ) : null}
+              {selected.purpose ? (
+                <div className="kv">
+                  <span className="k">วัตถุประสงค์</span>
+                  <span className="v">{selected.purpose}</span>
+                </div>
+              ) : null}
+              <div className="kv">
+                <span className="k">ผู้โดยสาร</span>
+                <span className="v">{selected.passenger_count || 1} คน</span>
+              </div>
+            </div>
+
+            <div className="lp-alert lp-alert-navy">
+              <div className="kv">
+                <span className="k">รถ</span>
+                <span className="v">
+                  {carById.get(selected.assigned_car_id)
+                    ? `${carTypeDisplay(carById.get(selected.assigned_car_id).car_type)} ${carById.get(selected.assigned_car_id).license_plate}`
+                    : selected.car_plate
+                      ? `${carTypeDisplay(selected.car_type)} ${selected.car_plate}`
+                      : selected.external_car_info || 'ยังไม่จัดสรรรถ'}
+                </span>
+              </div>
+              <div className="kv">
+                <span className="k">พนักงานขับรถ</span>
+                <span className="v">
+                  {driverById.get(selected.assigned_driver_id)?.full_name ||
+                    selected.external_driver_name ||
+                    'ยังไม่จัดสรรคนขับ'}
+                </span>
+              </div>
+            </div>
+          </div>
+        ) : null}
+      </Modal>
     </div>
   )
 }
