@@ -7,6 +7,7 @@ import {
   APPROVAL_TYPE,
   STATUS,
   formatDate,
+  formatTime,
   carTypeDisplay,
   formatDateTimeRange,
   includesWeekend,
@@ -60,20 +61,59 @@ const TIME_PRESETS = [
   { id: 'full', label: 'เต็มวัน', times: '08:00 – 16:00 น.', start: '08:00', end: '16:00' },
 ]
 
-export function CarRequestForm({ onSubmitted }) {
-  const { session } = useAuth()
-  const [form, setForm] = useState(() => ({
+/** แปลงข้อมูลคำขอที่บันทึกแล้วกลับเข้าฟอร์ม (ใช้ตอนแก้ไข) */
+function formFromRequest(request) {
+  const time = (value, fallback) => {
+    const text = formatTime(value)
+    return text === '-' ? fallback : text
+  }
+  return {
     ...emptyForm,
-    request_date: dateKey(new Date()),
-    start_date: dateKey(new Date()),
-    end_date: dateKey(new Date()),
-    requester_name: session?.name || '',
-    requester_position: session?.position || '',
-    requester_department: session?.department || emptyForm.requester_department,
-  }))
+    request_date: request.request_date || dateKey(request.created_at || new Date()),
+    doc_type: request.doc_type || 'dept_form',
+    doc_number: request.doc_number || '',
+    requester_name: request.requester_name || '',
+    requester_position: request.requester_position || '',
+    requester_department: request.requester_department || emptyForm.requester_department,
+    phone: request.phone || '',
+    destination: request.destination || '',
+    destination_province: request.destination_province || 'กรุงเทพมหานคร',
+    pickup_location: request.pickup_location || emptyForm.pickup_location,
+    passenger_name: request.passenger_name || '',
+    passenger_phone: request.passenger_phone || '',
+    start_date: dateKey(request.start_datetime),
+    start_time: time(request.start_datetime, '08:00'),
+    end_date: dateKey(request.end_datetime),
+    end_time: time(request.end_datetime, '16:00'),
+    passenger_count: request.passenger_count || 1,
+    purpose: request.purpose || '',
+    is_public_holiday: Boolean(request.is_public_holiday),
+    related_line_user_ids: Array.isArray(request.related_line_user_ids)
+      ? request.related_line_user_ids
+      : [],
+  }
+}
+
+export function CarRequestForm({ onSubmitted, editRequest = null, onCancelEdit }) {
+  const { session } = useAuth()
+  const [form, setForm] = useState(() =>
+    editRequest
+      ? formFromRequest(editRequest)
+      : {
+          ...emptyForm,
+          request_date: dateKey(new Date()),
+          start_date: dateKey(new Date()),
+          end_date: dateKey(new Date()),
+          requester_name: session?.name || '',
+          requester_position: session?.position || '',
+          requester_department: session?.department || emptyForm.requester_department,
+        },
+  )
   const [errors, setErrors] = useState({})
   const [submitting, setSubmitting] = useState(false)
   const [submitted, setSubmitted] = useState(null)
+  // true = หน้านี้กำลังแก้ไขคำขอเดิม ไม่ใช่ยื่นใหม่
+  const [wasEdit, setWasEdit] = useState(false)
   const [serverError, setServerError] = useState('')
   const [lineNotification, setLineNotification] = useState(null)
   const [resendingNotification, setResendingNotification] = useState(false)
@@ -236,10 +276,83 @@ export function CarRequestForm({ onSubmitted }) {
     return Object.keys(nextErrors).length === 0
   }
 
+  /** บันทึกการแก้ไขคำขอเดิม (ทำได้เฉพาะตอนยังรออนุมัติ) */
+  const saveEdit = async () => {
+    setSubmitting(true)
+    const patch = {
+      request_date: form.request_date,
+      doc_type: form.doc_type,
+      doc_number: form.doc_number.trim() || '-',
+      requester_name: form.requester_name.trim(),
+      requester_position: form.requester_position.trim(),
+      requester_department: form.requester_department.trim(),
+      phone: form.phone.trim() || null,
+      destination: form.destination.trim(),
+      destination_province: form.destination_province,
+      pickup_location: form.pickup_location.trim(),
+      passenger_name: form.passenger_name.trim() || null,
+      passenger_phone: form.passenger_phone.trim() || null,
+      start_datetime: toISO(startLocal),
+      end_datetime: toISO(endLocal),
+      passenger_count: Number(form.passenger_count),
+      purpose: form.purpose.trim() || null,
+      is_public_holiday: isHolidayRequest,
+      related_line_user_ids: form.related_line_user_ids,
+      updated_at: new Date().toISOString(),
+    }
+
+    const { data, error } = await supabase
+      .from('car_requests')
+      .update(patch)
+      .eq('id', editRequest.id)
+      .eq('requester_auth_user_id', session.userId)
+      .in('status', ['pending', 'tentative'])
+      .select()
+      .maybeSingle()
+
+    setSubmitting(false)
+
+    if (error) {
+      setServerError(`บันทึกการแก้ไขไม่สำเร็จ: ${error.message}`)
+      return
+    }
+    if (!data) {
+      setServerError(
+        'บันทึกการแก้ไขไม่สำเร็จ: คำขอนี้ถูกอนุมัติหรือยกเลิกไปแล้ว จึงแก้ไขไม่ได้',
+      )
+      return
+    }
+
+    setWasEdit(true)
+    setSubmitted({ ...data, ...patch })
+
+    const notification = await notifyLine({
+      type: 'status',
+      request: data,
+      statusLabel: 'แก้ไขคำขอแล้ว (รออนุมัติ)',
+    })
+    setLineNotification(
+      notification?.ok
+        ? { ok: true, message: 'บันทึกการแก้ไขแล้ว และแจ้งผู้ขอและผู้ดูแลทาง LINE แล้ว' }
+        : {
+            ok: false,
+            message: `บันทึกการแก้ไขแล้ว แต่ส่ง LINE ไม่สำเร็จ: ${
+              notification?.reason || 'ตรวจการตั้งค่า LINE และการเชื่อมบัญชี'
+            }`,
+          },
+    )
+  }
+
   const submit = async (event) => {
     event.preventDefault()
     setServerError('')
     if (!validation()) return
+
+    // ✏️ โหมดแก้ไข: บันทึกทับคำขอเดิม ไม่สร้างคำขอใหม่
+    if (editRequest?.id) {
+      await saveEdit()
+      return
+    }
 
     setSubmitting(true)
     const payload = {
@@ -320,7 +433,9 @@ export function CarRequestForm({ onSubmitted }) {
             <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-white/15 text-2xl">
               ✓
             </div>
-            <h2 className="text-xl font-bold sm:text-2xl">ส่งคำขอใช้รถเรียบร้อยแล้ว</h2>
+            <h2 className="text-xl font-bold sm:text-2xl">
+              {wasEdit ? 'บันทึกการแก้ไขคำขอแล้ว' : 'ส่งคำขอใช้รถเรียบร้อยแล้ว'}
+            </h2>
             <p className="mt-1 text-sm text-emerald-50">ระบบบันทึกคำขอเรียบร้อยแล้ว</p>
           </div>
           <div className="space-y-4 p-6">
@@ -418,7 +533,7 @@ export function CarRequestForm({ onSubmitted }) {
               className="lp-btn lp-btn-soft"
               style={{ width: '100%', justifyContent: 'center' }}
             >
-              ปิดและดูปฏิทินการใช้รถ
+              {wasEdit ? 'กลับไปหน้าคำขอของฉัน' : 'ปิดและดูปฏิทินการใช้รถ'}
             </button>
           </div>
         </Card>
@@ -431,8 +546,8 @@ export function CarRequestForm({ onSubmitted }) {
   return (
     <form onSubmit={submit}>
       <div className="lp-pagehead">
-        <p className="eyebrow">ยื่นคำขอ</p>
-        <h1>แบบฟอร์มขอใช้รถ</h1>
+        <p className="eyebrow">{editRequest ? 'แก้ไขคำขอ' : 'ยื่นคำขอ'}</p>
+        <h1>{editRequest ? 'แก้ไขคำขอใช้รถ' : 'แบบฟอร์มขอใช้รถ'}</h1>
         <p>กรอกข้อมูลให้ครบถ้วน ระบบตรวจช่วงเวลาทับซ้อนและประเมินผู้มีอำนาจให้อัตโนมัติ</p>
       </div>
 
@@ -807,6 +922,22 @@ export function CarRequestForm({ onSubmitted }) {
             </div>
           </div>
 
+          {editRequest ? (
+            <>
+              <Alert tone="warning">
+                กำลังแก้ไขคำขอ {editRequest.request_code || editRequest.doc_number || ''} ·
+                แก้ไขได้จนกว่าจะอนุมัติ เมื่ออนุมัติแล้วจะแก้ไขไม่ได้ และยกเลิกได้เท่านั้น
+              </Alert>
+              <button
+                type="button"
+                onClick={() => onCancelEdit?.()}
+                className="lp-btn lp-btn-soft"
+                style={{ width: '100%' }}
+              >
+                ยกเลิกการแก้ไข
+              </button>
+            </>
+          ) : null}
           {serverError ? <Alert tone="danger">{serverError}</Alert> : null}
 
           <button
@@ -815,10 +946,16 @@ export function CarRequestForm({ onSubmitted }) {
             className="lp-btn lp-btn-primary"
             style={{ width: '100%', justifyContent: 'center', padding: '11px 16px' }}
           >
-            {submitting ? 'กำลังบันทึกคำขอ...' : 'ส่งคำขอใช้รถ'}
+            {submitting
+              ? 'กำลังบันทึก...'
+              : editRequest
+                ? 'บันทึกการแก้ไข'
+                : 'ส่งคำขอใช้รถ'}
           </button>
           <p className="hint center" style={{ margin: 0 }}>
-            ระบบจะสร้างรหัสคำขออัตโนมัติ และแจ้ง Admin ผ่าน LINE
+            {editRequest
+              ? 'เมื่อบันทึกแล้ว ระบบจะแจ้งผู้ดูแลและผู้ขอทาง LINE ทันที'
+              : 'ระบบจะสร้างรหัสคำขออัตโนมัติ และแจ้ง Admin ผ่าน LINE'}
           </p>
         </div>
       </div>

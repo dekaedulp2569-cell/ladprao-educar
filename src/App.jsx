@@ -14,6 +14,7 @@ function App() {
   const { session, canManage, logout, authLoading, isApproved } = useAuth()
   const [view, setView] = useState('home')
   const [loginOpen, setLoginOpen] = useState(false)
+  const [editRequest, setEditRequest] = useState(null)
 
   const activeView = session && !isApproved ? 'request' : view
 
@@ -41,7 +42,9 @@ function App() {
   }
 
   const handleSubmitted = (data, target) => {
-    if (target === 'calendar') setView('calendar')
+    const wasEditing = Boolean(editRequest)
+    setEditRequest(null)
+    if (target === 'calendar' && !wasEditing) setView('calendar')
     else setView(session ? 'mine' : 'calendar')
   }
 
@@ -159,9 +162,27 @@ function App() {
     }
     if (activeView === 'calendar') return <PublicCalendar onRequest={openRequest} />
     if (activeView === 'request') {
-      return requireAuth(<CarRequestForm onSubmitted={handleSubmitted} />)
+      return requireAuth(
+        <CarRequestForm
+          editRequest={editRequest}
+          onSubmitted={handleSubmitted}
+          onCancelEdit={() => {
+            setEditRequest(null)
+            setView('mine')
+          }}
+        />,
+      )
     }
-    if (activeView === 'mine') return requireAuth(<MyRequests />)
+    if (activeView === 'mine') {
+      return requireAuth(
+        <MyRequests
+          onEdit={(request) => {
+            setEditRequest(request)
+            setView('request')
+          }}
+        />,
+      )
+    }
     if (activeView === 'admin') {
       return requireRole(<AdminDashboard onNewRequest={() => setView('request')} />)
     }
@@ -192,7 +213,10 @@ function App() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setView(item.id)}
+                onClick={() => {
+                  if (item.id === 'request') setEditRequest(null)
+                  setView(item.id)
+                }}
                 className={classNames(activeView === item.id && 'on')}
               >
                 {item.label}

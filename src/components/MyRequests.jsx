@@ -30,7 +30,7 @@ const HISTORY_LABEL = {
   printed: 'พิมพ์ แบบ 3',
 }
 
-export function MyRequests() {
+export function MyRequests({ onEdit }) {
   const { session } = useAuth()
   const [requests, setRequests] = useState([])
   const [cars, setCars] = useState([])
@@ -216,7 +216,10 @@ export function MyRequests() {
       <div className="lp-pagehead">
         <p className="eyebrow">ติดตามสถานะ</p>
         <h1>คำขอใช้รถของฉัน</h1>
-        <p>แสดงรายการคำขอที่ยื่นผ่านบัญชี {session?.name} · เปิดรายละเอียดเพื่อดู Timeline และพิมพ์ แบบ 3</p>
+        <p>
+          แสดงรายการคำขอที่ยื่นผ่านบัญชี {session?.name} · เปิดรายละเอียดเพื่อดู Timeline พิมพ์ แบบ 3
+          · แก้ไขได้จนกว่าจะอนุมัติ
+        </p>
       </div>
 
       <NotificationPopup open={Boolean(error)} message={error || ''} type="danger" onClose={() => setError('')} />
@@ -427,6 +430,19 @@ export function MyRequests() {
                   className="lp-btn lp-btn-danger lp-btn-sm"
                 >
                   ยกเลิกคำขอ
+                </button>
+              ) : null}
+              {selected.status === 'pending' || selected.status === 'tentative' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const request = selected
+                    setSelected(null)
+                    onEdit?.(request)
+                  }}
+                  className="lp-btn lp-btn-primary lp-btn-sm"
+                >
+                  แก้ไขคำขอ
                 </button>
               ) : null}
               <button type="button" onClick={() => setSelected(null)} className="lp-btn lp-btn-soft lp-btn-sm">

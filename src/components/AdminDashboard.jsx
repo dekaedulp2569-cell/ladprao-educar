@@ -360,12 +360,23 @@ export function AdminDashboard({ onNewRequest }) {
       })
       if (saved) {
         const approved = { ...request, status: 'approved' }
-        void notifyLine({
+        const approvalNotice = await notifyLine({
           type: 'status',
           request: approved,
           statusLabel: STATUS.approved.label,
           text: buildStatusMessage(approved, STATUS.approved.label),
         })
+        if (approvalNotice?.ok) {
+          setNotice('อนุมัติแล้ว และส่งแจ้งเตือนส่วนตัวถึงผู้ยื่นคำขอทาง LINE แล้ว')
+        } else if (approvalNotice?.queued) {
+          setNotice('อนุมัติแล้ว ระบบจะส่งแจ้งเตือนผู้ยื่นคำขอทาง LINE ให้ในไม่ช้า')
+        } else {
+          setError(
+            `อนุมัติแล้ว แต่ส่งแจ้งเตือน LINE ส่วนตัวไม่สำเร็จ: ${
+              approvalNotice?.reason || 'ผู้ยื่นคำขออาจยังไม่ได้เชื่อมบัญชี LINE'
+            }`,
+          )
+        }
         // 🟢 ต่อจากแจ้งผู้ขอ/กลุ่ม: ตามด้วยใบสั่งงานฉบับเต็มถ้ามีการจัดสรรคนขับไว้แล้ว
         const mission = await sendDriverMissionNotice(approved)
         return { saved: true, mission }
@@ -379,12 +390,23 @@ export function AdminDashboard({ onNewRequest }) {
       const saved = await updateRequest(request.id, { status: 'approved' })
       if (saved) {
         const approved = { ...request, status: 'approved' }
-        void notifyLine({
+        const approvalNotice = await notifyLine({
           type: 'status',
           request: approved,
           statusLabel: STATUS.approved.label,
           text: buildStatusMessage(approved, STATUS.approved.label),
         })
+        if (approvalNotice?.ok) {
+          setNotice('อนุมัติแล้ว และส่งแจ้งเตือนส่วนตัวถึงผู้ยื่นคำขอทาง LINE แล้ว')
+        } else if (approvalNotice?.queued) {
+          setNotice('อนุมัติแล้ว ระบบจะส่งแจ้งเตือนผู้ยื่นคำขอทาง LINE ให้ในไม่ช้า')
+        } else {
+          setError(
+            `อนุมัติแล้ว แต่ส่งแจ้งเตือน LINE ส่วนตัวไม่สำเร็จ: ${
+              approvalNotice?.reason || 'ผู้ยื่นคำขออาจยังไม่ได้เชื่อมบัญชี LINE'
+            }`,
+          )
+        }
         // 🟢 ต่อจากแจ้งผู้ขอ/กลุ่ม: ตามด้วยใบสั่งงานฉบับเต็มถ้ามีการจัดสรรคนขับไว้แล้ว
         const mission = await sendDriverMissionNotice(approved)
         return { saved: true, mission }
